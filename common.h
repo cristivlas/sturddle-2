@@ -100,7 +100,7 @@ constexpr size_t ONE_MEGABYTE = 1024 * 1024;
 /* Filter out quiet moves if extended at leaf (depth < 0) */
 #define GROUP_QUIET_MOVES                   true
 
-#define IMPROVEMENT_EXTENSION               false
+#define IMPROVEMENT_EXTENSION               true
 
 /* Tighter futility margins at nodes that are not improving */
 #define IMPROVING_PRUNING                   true

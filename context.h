@@ -313,6 +313,9 @@ namespace search
     #if !defined(NO_ASSERT)
         bool        _lmr_reduced = false;
     #endif /* !(NO_ASSERT) */
+    #if IMPROVEMENT_EXTENSION
+        int8_t      _lmr_reduction = 0; /* plies taken off by LMR */
+    #endif /* IMPROVEMENT_EXTENSION */
         int8_t      _nnue_prev_offs = 1; /* NNUE */
 
         uint8_t     _double_ext = 0;
@@ -419,6 +422,10 @@ namespace search
 
         template<POV pov>
         INLINE bool has_improved() const { return improvement<pov>() > 0; }
+
+    #if IMPROVEMENT_EXTENSION
+        int         lmr_eval_feedback() const;
+    #endif /* IMPROVEMENT_EXTENSION */
 
         INLINE bool has_moves() { return _move_maker.has_moves(*this); }
         INLINE bool has_pruned_moves() const { return _pruned_count || _move_maker.have_skipped_moves(); }
@@ -964,6 +971,21 @@ namespace search
     }
 
 
+    /* Both evals are valid and neither is a mate score. */
+    INLINE bool are_comparable(score_t eval, score_t prev_eval)
+    {
+    #if STORE_DRAW_SCORES
+        /* no static eval at nodes that returned a draw early */
+        if (!is_valid(eval) || !is_valid(prev_eval))
+            return false;
+    #else
+        ASSERT(is_valid(eval) && is_valid(prev_eval));
+    #endif /* STORE_DRAW_SCORES */
+
+        return abs(eval) < MATE_HIGH && abs(prev_eval) < MATE_HIGH;
+    }
+
+
     /*
      * Eval improvement w.r.t. 2 plies ago.
      * US: from the side-to-move's perspective.
@@ -979,20 +1001,53 @@ namespace search
         const auto eval = static_eval();
         const auto prev_eval = prev->static_eval();
 
-    #if STORE_DRAW_SCORES
-        /* no static eval at nodes that returned a draw early */
-        if (!is_valid(eval) || !is_valid(prev_eval))
-            return 0;
-    #else
-        ASSERT(is_valid(eval) && is_valid(prev_eval));
-    #endif /* STORE_DRAW_SCORES */
-
-        if (abs(eval) >= MATE_HIGH || abs(prev_eval) >= MATE_HIGH)
+        if (!are_comparable(eval, prev_eval))
             return 0;
 
         /* prev_eval - eval > 0 means position worsened for STM (improved for opponent) */
         return std::max(0, pov == US ? eval - prev_eval : prev_eval - eval);
     }
+
+
+#if IMPROVEMENT_EXTENSION
+    /*
+     * Second look at a move that LMR searched at reduced depth: if static eval
+     * says the move did not hurt the side that played it, LMR may have misjudged it,
+     * so search one ply deeper; if it clearly hurt them, search one ply shallower.
+     */
+    INLINE int Context::lmr_eval_feedback() const
+    {
+        if (_lmr_reduction == 0)
+            return 0;
+
+        ASSERT(_parent);
+
+        const auto eval = static_eval();
+        const auto parent_eval = _parent->static_eval();
+
+        if (!are_comparable(eval, parent_eval))
+            return 0;
+
+        /* positive when the move made things worse for the side that played it */
+        const auto swing = eval + parent_eval;
+
+        if (swing <= 0)
+        {
+            if (_lmr_reduction >= IMPROVEMENT_EXTEND_MIN_REDUCTION && depth() < IMPROVEMENT_EXTEND_DEPTH)
+            {
+                return 1;
+            }
+        }
+        else if (swing > IMPROVEMENT_REDUCE_MARGIN
+            && _lmr_reduction >= IMPROVEMENT_REDUCE_MIN_REDUCTION
+            && depth() >= IMPROVEMENT_REDUCE_MIN_DEPTH)
+        {
+            return -1;
+        }
+
+        return 0;
+    }
+#endif /* IMPROVEMENT_EXTENSION */
 
 
     INLINE bool Context::is_counter_move(const Move& move) const
@@ -1316,6 +1371,9 @@ namespace search
         _best_move = BaseMove();
         _cutoff_move = BaseMove();
         set_lmr_reduced(false);
+    #if IMPROVEMENT_EXTENSION
+        _lmr_reduction = 0;
+    #endif /* IMPROVEMENT_EXTENSION */
 
         if (move_count() >= 0)
             rewind(true);

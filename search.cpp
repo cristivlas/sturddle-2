@@ -798,12 +798,9 @@ score_t search::negamax(Context& ctxt, TranspositionTable& table)
                 ctxt._max_depth -= ctxt.is_pv_node() ? 2 : 1;
             }
         #if IMPROVEMENT_EXTENSION
-            else if (ctxt.is_reduced()
-                && ctxt.depth() < IMPROVEMENT_EXTENSION_DEPTH
-                && ctxt.tt_entry()._value > ctxt.corrected_eval(ctxt.tt_entry()._eval)
-                && ctxt.has_improved<US>())
+            else
             {
-                ++ctxt._max_depth;
+                ctxt._max_depth += ctxt.lmr_eval_feedback();
             }
         #endif /* IMPROVEMENT_EXTENSION */
         }

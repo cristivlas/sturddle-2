@@ -1377,6 +1377,9 @@ namespace search
 
         ASSERT(reduction > 0);
         _max_depth -= reduction;
+    #if IMPROVEMENT_EXTENSION
+        _lmr_reduction = reduction;
+    #endif /* IMPROVEMENT_EXTENSION */
 
         /*
          * https://www.chessprogramming.org/Late_Move_Reductions
