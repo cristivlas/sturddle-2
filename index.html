@@ -117,14 +117,14 @@ svg.chart .val { fill: var(--fg); font-weight: 600; }
 <h2 id="origins">Why and where it started</h2>
 <p>I wanted to understand how chess engines work and which algorithms are involved, and the best way I know to learn something is to build it.</p>
 <p>Sturddle started as a Python prototype. I took move generation and the other basics from <a href="https://github.com/niklasf/python-chess">python-chess</a> and wrote the search first. I was intrigued by <a href="https://people.csail.mit.edu/plaat/mtdf.html">MTD(f)</a>, and curious whether I could write one search "skeleton" that switches at runtime between bare negamax, NegaScout and MTD(f). At first the evaluation was material-only, then a naive hand-crafted eval.</p>
-<p>Over time I rewrote the search in C++. Over many more iterations I studied move generation and the rest, and replaced the python-chess parts with my own code. What's left of Python is a bootstrap script and some glue, and the upcoming 2.8 release drops even that.</p>
+<p>Over time I rewrote the search in C++. Over many more iterations I studied move generation and the rest, and replaced the python-chess parts with my own code. What's left of Python is a bootstrap script and some glue, and the 2.8 release drops even that.</p>
 <p>That history explains the name. A <em>sturddlefish</em> is the accidental hybrid of a sturgeon and a paddlefish, and this engine started life as a hybrid too, part Python and part C++.</p>
 
 <h2 id="packaging">A C++ engine in a Python shell</h2>
 <p>For most of its life Sturddle has been built as a Python extension module. That's partly history, but it also enabled a trick I stumbled into more or less by accident.</p>
 <p>When I was looking into submitting Sturddle to <a href="https://computerchess.org.uk/4040/">CCRL</a> for testing, they wanted a Windows executable, not a bunch of Python scripts. So I bundled everything with <a href="https://pyinstaller.org/">PyInstaller</a>. Some time later it occurred to me that the compiled engine modules are small next to the network weights and the opening book, so I could ship <em>several</em> of them in one bundle, built for AVX-512, AVX-512 with BF16, AVX2, AVX2 with VNNI, AVX, and a generic x86-64 baseline. At startup, a small boot script (<code>main.py</code>) checks the processor's features and loads the best "kernel". Other engines ship one binary per instruction set and let the user pick; Sturddle picks for you.</p>
 <p>PyInstaller also compresses the bundle. In early versions the weights were compiled into every flavor, and compression squeezed out the redundancy. Since 2.3 they're shared across flavors and included once. Quantized weights compress well too, thanks to sparsity and rounding.</p>
-<p>The upcoming 2.8.0 goes a step further and takes Python out of the release. A small C++ launcher carries all the engine flavors, the opening book and the weights, compressed with zstd. At startup it checks the CPU, extracts the matching engine to a temporary directory, runs it, and cleans up when it exits. The PyInstaller build still works.</p>
+<p>2.8.0 goes a step further and takes Python out of the release. A small C++ launcher carries all the engine flavors, the opening book and the weights, compressed with zstd. At startup it checks the CPU, extracts the matching engine to a temporary directory, runs it, and cleans up when it exits. The PyInstaller build still works.</p>
 <p class="note">I build with Clang on every platform; on Windows, <code>setup.py</code> patches the Python build tools to use <code>clang-cl</code>. Other compilers may work, but I rarely check. MSVC is occasionally useful for its debug runtime checks. In July 2025 its <code>/RTCc</code> check (data lost when converting to a smaller type) found 16-bit overflows in the NNUE code, which I fixed the next day.</p>
 <p class="note">The UCI loop is native C++ (<code>uci_native.cpp</code>) by default. The old Python UCI implementation (<code>uci.pyx</code>) and helpers like <code>worker.py</code> are still in the tree as historical reference, but unused.</p>
 
@@ -176,7 +176,7 @@ svg.chart .val { fill: var(--fg); font-weight: 600; }
 <p class="note">Does MTD(f) beat NegaScout here? In my tests, yes. But it's not a fair fight. All the pruning, reductions and heuristics were tuned with MTD(f) as the default, and, embarrassingly, the NegaScout path had nasty bugs until recently. I underestimated how much tuning matters.</p>
 
 <h3>Late-move reductions vs. the clock</h3>
-<p>Sturddle didn't scale well at long time controls, and my hunch was that late-move reductions were too aggressive. I've tried several variations, including one that relaxes them when there's time to spare: the divisor in the classic <code>log(depth) * log(moves) / divisor</code> formula depends on how much of the move's time budget is already spent (the <code>LMR_TIME_SCALING</code> flag). So far the data isn't conclusive, and the flag is off for now. Pruning by time control was <a href="https://talkchess.com/viewtopic.php?p=498929">debated on CCC in 2012</a>, mostly skeptically.</p>
+<p>Sturddle didn't scale well at long time controls, and my hunch was that late-move reductions were too aggressive. I tried several variations, including one that relaxed them when there was time to spare: the divisor in the classic <code>log(depth) * log(moves) / divisor</code> formula depended on how much of the move's time budget was already spent. The data wasn't conclusive, and 2.8.0 dropped it. Pruning by time control was <a href="https://talkchess.com/viewtopic.php?p=498929">debated on CCC in 2012</a>, mostly skeptically.</p>
 
 <h2 id="nnue">The neural network, the long way round</h2>
 
@@ -208,7 +208,7 @@ svg.chart .val { fill: var(--fg); font-weight: 600; }
 <p>At first the pooling layer was a plain average. At some point I saw a training opportunity there and gave it weights, and then realized I could pick which pooling weights to use based on the side to move (2.7.0). The leap from there was "I could select on more criteria, and have several outputs". Then I found out others had been doing exactly that, as output stacks, for a while. Ha.</p>
 
 <h3>2.8: trying it the "standard" way</h3>
-<p>My own architecture seemed to hit a ceiling. 2.7.0, the last public release, still uses it. The upcoming 2.8 uses what's now the accepted design: king buckets with horizontal mirroring, dual perspective, pairwise-multiplied int8 activations, sparse int8 second layer, and 32 output stacks selected by piece count and queens. None of that is original.</p>
+<p>My own architecture seemed to hit a ceiling. 2.7.0 was the last release to use it. 2.8 switched to what's now the accepted design: king buckets with horizontal mirroring, dual perspective, pairwise-multiplied int8 activations, sparse int8 second layer, and 32 output stacks selected by piece count and queens. None of that is original.</p>
 
 <div class="table-wrap">
 <table>
@@ -222,7 +222,7 @@ svg.chart .val { fill: var(--fg); font-weight: 600; }
     <tr><td>2.5.0</td><td class="num">3281</td><td>4 x 897 -&gt; 1280</td><td>256 -&gt; 64 -&gt; 32 (bucketed), * (1 + m)</td><td>average, 8</td><td>4 pawn (first layer, side-path output, second layer)</td><td>White POV</td><td>BF16 second layer, AVX-512 VNNI</td></tr>
     <tr><td>2.6.0</td><td class="num">3316</td><td>16 x 769 -&gt; 2048</td><td>256 -&gt; 256, * (1 + m)</td><td>average, 8</td><td>16: pawn x king wing</td><td>White POV</td><td>Refresh tables; PyTorch trainer; data profiles</td></tr>
     <tr><td>2.7.0</td><td class="num">3351</td><td>16 x 769 -&gt; 2048</td><td>256 -&gt; 256, * (1 + m)</td><td>learned, by side to move</td><td>16: pawn x king wing</td><td>White POV</td><td>int16 second layer</td></tr>
-    <tr><td>2.8 (dev)</td><td class="num">-</td><td>32 x 768 -&gt; 1024 per side</td><td>none</td><td>none</td><td>16 king x 2 (opp. queen)</td><td>dual</td><td>32 output stacks; pairwise activations, sparse int8, VNNI <code>dpbusd</code></td></tr>
+    <tr><td>2.8.0</td><td class="num">-</td><td>32 x 768 -&gt; 1024 per side</td><td>none</td><td>none</td><td>16 king x 2 (opp. queen)</td><td>dual</td><td>32 output stacks; pairwise activations, sparse int8, VNNI <code>dpbusd</code></td></tr>
   </tbody>
 </table>
 </div>
@@ -243,7 +243,7 @@ svg.chart .val { fill: var(--fg); font-weight: 600; }
 <h2 id="next">What doesn't work (yet)</h2>
 <p>Sturddle is an ongoing quest, and the code shows it. Most search features and experiments sit behind compile-time flags in <code>common.h</code>, such as <code>MTDF_REORDER_MOVES</code>, <code>SINGULAR_EXTENSION</code> or <code>RAZORING</code>. Experiments that haven't paid off stay in the tree switched off, like <code>EVAL_PIECE_GRADING</code> below. The flags also help with debugging. When something breaks, I can switch features off one at a time until the problem goes away.</p>
 <ul>
-  <li><strong>Piece-square tables in exchange evaluation</strong>, making capture sequences position-aware, and <strong>piece values graded by pawn bucket</strong>. Neither has shown a strength gain yet. Engine bug or bad tuning? Still open.</li>
+  <li><strong>Piece values graded by pawn bucket</strong> (<code>EVAL_PIECE_GRADING</code>). No strength gain yet. Engine bug or bad tuning? Still open.</li>
 </ul>
 
 <h2 id="credits">Credits</h2>
@@ -252,7 +252,7 @@ svg.chart .val { fill: var(--fg); font-weight: 600; }
   <li>Goutham Bhat's <a href="https://github.com/goutham/magic-bits">magic-bits</a> for sliding-piece attacks.</li>
   <li><a href="https://github.com/jdart1/Fathom">Fathom</a> for Syzygy tablebase probing.</li>
   <li>Daniel Shawul's <a href="https://github.com/dshawul/nnue-probe">nnue-probe</a>, which ran the networks in Sturddle 1.x.</li>
-  <li><a href="https://github.com/niklasf/python-chess">python-chess</a>, which got the prototype off the ground and still powers my testing scripts, the PGN-to-training-data pipeline and the opening-book tools.</li>
+  <li><a href="https://github.com/niklasf/python-chess">python-chess</a>, which got the prototype off the ground and still powers my testing scripts and the PGN-to-training-data pipeline.</li>
   <li>Aske Plaat for <a href="https://people.csail.mit.edu/plaat/mtdf.html">MTD(f)</a>, the algorithm that started all this, and his write-ups on it.</li>
   <li>The Stockfish team's NNUE documentation, and the <a href="https://www.chessprogramming.org/">Chess Programming Wiki</a>.</li>
   <li>Lichess and the Leela Chess Zero project for early training data.</li>
@@ -285,6 +285,10 @@ svg.chart .val { fill: var(--fg); font-weight: 600; }
   <figure>
     <a href="img/nnue-2.7.0.png"><img src="img/nnue-2.7.0.png" alt="Network diagram for Sturddle 2.7.0" loading="lazy"></a>
     <figcaption>2.7.0: pooling weights learned and selected by side to move.</figcaption>
+  </figure>
+  <figure>
+    <a href="img/nnue-2.8.0.png"><img src="img/nnue-2.8.0.png" alt="Network diagram for Sturddle 2.8.0" loading="lazy"></a>
+    <figcaption>2.8.0: king buckets with mirroring, two perspectives through one shared first layer, pairwise multiply, and 32 output stacks.</figcaption>
   </figure>
 </div>
 
