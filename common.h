@@ -78,9 +78,6 @@ constexpr size_t ONE_MEGABYTE = 1024 * 1024;
 /* Soft time limit scaled by best move stability, hard limit as a safety net */
 #define ADAPTIVE_TIME_MANAGEMENT            true
 
-/* Reduce deep non-PV nodes by one ply */
-#define BLANKET_REDUCTION                   false
-
 #define CAPTURE_REPLIES                     true
 
 /*

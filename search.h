@@ -512,6 +512,10 @@ namespace search
         else
             ASSERT(ctxt.tt_entry()._hash == ctxt.state().hash());
 
+        /* the probe above may reset the slot; null move verification must not write back */
+        if (ctxt._is_null_verify)
+            ctxt.tt_result()._replacement_slot = -1;
+
         if (ctxt.tt_entry().is_valid())
         {
             ASSERT(ctxt.tt_entry().matches(ctxt.state()));
