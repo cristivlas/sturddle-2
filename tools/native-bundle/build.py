@@ -39,19 +39,6 @@ make_native = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(make_native)
 
 
-# same as tools/build.py
-def flavors():
-    if platform.machine() in ['x86_64', 'AMD64']:
-        return ['AVX512', 'AVX512_BF16', 'AVX2', 'AVX2_VNNI', 'AVX', 'generic']
-    if platform.machine() == 'aarch64':
-        return ['ARMv8_2', 'generic']
-    sys.exit(f'ERROR: {platform.machine()} not supported')
-
-
-def exe_name(name):
-    return f'{name}.exe' if sys.platform.startswith('win') else name
-
-
 # same naming as tools/build.py
 def bundle_name(base, version):
     if sys.platform.startswith('win'):
@@ -145,14 +132,14 @@ def main():
             parser.error('--sign is Windows only')
         signtool = find_signtool()
 
-    archs = flavors()
+    archs = make_native.flavors()
     version = make_native.parse_version()
 
     with tempfile.TemporaryDirectory(prefix='sturddle-bundle-build-') as tmp:
         build_dir = Path(tmp)
         banner('Building launcher')
         make(build_dir, '--launcher')
-        launcher = build_dir / exe_name(f'sturddle-{version}-launcher')
+        launcher = build_dir / make_native.exe_name(f'sturddle-{version}-launcher')
 
         pgo = ['--pgo', '--launcher-exe', str(launcher)] if args.pgo else []
         pgo_status = {}
@@ -161,8 +148,10 @@ def main():
             pgo_status[arch] = make(build_dir, arch, *pgo)
         banner('Bundling')
 
-        exes = [build_dir / exe_name(f'sturddle-{version}{make_native.arch_suffix(arch)}') for arch in archs]
-        files = [(exe, True) for exe in exes if exe.exists()]
+        exes = [build_dir / make_native.exe_name(make_native.flavor_name(version, arch)) for arch in archs]
+        if missing := [exe.name for exe in exes if not exe.exists()]:
+            sys.exit(f'ERROR: not built: {", ".join(missing)}')
+        files = [(exe, True) for exe in exes]
         files += [(build_dir / asset, False) for asset in ASSETS]
 
         if signtool:
@@ -184,8 +173,7 @@ def main():
         width = max(map(len, archs))
         print()
         for arch, status in pgo_status.items():
-            # no status: make-native skipped the flavor (MSVC)
-            print(f'PGO {arch:<{width}}  {status or "none (not built)"}')
+            print(f'PGO {arch:<{width}}  {status}')
 
 
 if __name__ == '__main__':

@@ -1,8 +1,4 @@
 /*
- * Launcher for the native build: picks the best flavor for this CPU
- * among the sturddle-<version>* executables in its own directory,
- * identified by the STURDDLE_FLAVOR= tag that each one carries.
- *
  * If a bundle payload is appended to the launcher (see build.py),
  * the engine files are extracted to a temp directory first, and removed
  * when the engine exits.
@@ -15,7 +11,6 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
-#include <map>
 #include <memory>
 #include <optional>
 #include <print>
@@ -26,6 +21,7 @@
 #include <vector>
 
 #include "common.h"
+#include "flavors.h"
 #include "utility.h"
 #include "version.h"
 #include "zstd/lib/zstd.h"
@@ -33,6 +29,14 @@
 namespace fs = std::filesystem;
 
 static_assert(std::endian::native == std::endian::little, "bundle format is little-endian");
+
+/* a flavor in flavors.h without a CPU check must not build */
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(default: 4062)
+#pragma warning(error: 4062)
+#else
+#pragma GCC diagnostic error "-Wswitch"
+#endif /* _MSC_VER */
 
 static constexpr std::string_view TAG_PREFIX = "STURDDLE_FLAVOR=";
 static constexpr std::string_view BASE_NAME = "sturddle-" STURDDLE_VERSION;
@@ -51,11 +55,6 @@ static fs::path self_path()
     std::wstring buf(32768, L'\0');
     buf.resize(OS_CALL(GetModuleFileNameW, nullptr, buf.data(), DWORD(buf.size())));
     return buf;
-}
-
-static std::string program_name(const fs::path& path)
-{
-    return path.extension() == ".exe" ? path.stem().string() : std::string();
 }
 
 /* the Authenticode signature, if any, comes after the bundle */
@@ -172,11 +171,6 @@ static int run(const fs::path& target, char**)
 static fs::path self_path()
 {
     return fs::read_symlink("/proc/self/exe");
-}
-
-static std::string program_name(const fs::path& path)
-{
-    return path.filename().string();
 }
 
 static uint64_t payload_end(std::istream&, uint64_t file_size)
@@ -357,51 +351,65 @@ static Features detect_features()
     return f;
 }
 
-/* best first */
-static std::vector<std::string_view> supported_flavors()
+static bool is_supported(Flavor flavor, const Features& cpu)
 {
-    const auto cpu = detect_features();
-    const std::pair<std::string_view, bool> flavors[] = {
-        { "AVX512_BF16", cpu.avx512_bf16 },
-        { "AVX512", cpu.avx512 },
-        { "AVX2_VNNI", cpu.avx2_vnni },
-        { "AVX2", cpu.avx2 },
-        { "AVX", cpu.avx },
-        { "generic", true },
-    };
-
-    std::vector<std::string_view> supported;
-    for (const auto& [name, ok] : flavors)
+    switch (flavor)
     {
-        if (ok)
-            supported.push_back(name);
+    case Flavor::AVX512_BF16: return cpu.avx512_bf16;
+    case Flavor::AVX512: return cpu.avx512;
+    case Flavor::AVX2_VNNI: return cpu.avx2_vnni;
+    case Flavor::AVX2: return cpu.avx2;
+    case Flavor::AVX: return cpu.avx;
+    case Flavor::generic: return true;
     }
-    return supported;
+    return false;
 }
 
 #elif defined(__aarch64__)
 #include <asm/hwcap.h>
 #include <sys/auxv.h>
 
-/* best first */
-static std::vector<std::string_view> supported_flavors()
+struct Features
 {
-    /* -march=armv8.2-a+fp16+dotprod */
+    bool armv8_2 = false;
+};
+
+/* -march=armv8.2-a+fp16+dotprod */
+static Features detect_features()
+{
+    Features f;
+
     const auto hwcap = ::getauxval(AT_HWCAP);
-    if ((hwcap & HWCAP_FPHP) && (hwcap & HWCAP_ASIMDHP) && (hwcap & HWCAP_ASIMDDP))
-        return { "ARMv8_2", "generic" };
-    return { "generic" };
+    f.armv8_2 = (hwcap & HWCAP_FPHP) && (hwcap & HWCAP_ASIMDHP) && (hwcap & HWCAP_ASIMDDP);
+
+    return f;
+}
+
+static bool is_supported(Flavor flavor, const Features& cpu)
+{
+    switch (flavor)
+    {
+    case Flavor::ARMv8_2: return cpu.armv8_2;
+    case Flavor::generic: return true;
+    }
+    return false;
 }
 
 #else
 #error "unsupported CPU architecture"
 #endif /* __x86_64__ */
 
-/* sturddle-<version> or sturddle-<version>-<suffix> */
-static bool is_candidate(const fs::path& path)
+/* best first */
+static std::vector<FlavorFile> supported_flavors()
 {
-    const auto name = program_name(path);
-    return name == BASE_NAME || (name.starts_with(BASE_NAME) && name[BASE_NAME.size()] == '-');
+    const auto cpu = detect_features();
+    std::vector<FlavorFile> supported;
+    for (const auto& flavor : FLAVORS)
+    {
+        if (is_supported(flavor.flavor, cpu))
+            supported.push_back(flavor);
+    }
+    return supported;
 }
 
 static std::string read_flavor(const fs::path& path)
@@ -416,21 +424,6 @@ static std::string read_flavor(const fs::path& path)
         return {};
     const auto start = pos + TAG_PREFIX.size();
     return data.substr(start, data.find('\0', start) - start);
-}
-
-static std::map<std::string, fs::path> find_flavors(const fs::path& dir, const fs::path& self)
-{
-    std::map<std::string, fs::path> found;
-
-    for (const auto& entry : fs::directory_iterator(dir))
-    {
-        const auto& path = entry.path();
-        if (!entry.is_regular_file() || !is_candidate(path) || fs::equivalent(path, self))
-            continue;
-        if (auto flavor = read_flavor(path); !flavor.empty())
-            found.emplace(std::move(flavor), path);
-    }
-    return found;
 }
 
 struct Trailer
@@ -491,6 +484,16 @@ public:
         return value;
     }
 
+    void skip(uint64_t size, std::vector<char>& buf)
+    {
+        while (size)
+        {
+            const auto chunk = std::min<uint64_t>(size, buf.size());
+            read(buf.data(), chunk);
+            size -= chunk;
+        }
+    }
+
     /* the checksum is verified only once the end of the frame is reached */
     void finish()
     {
@@ -532,7 +535,7 @@ private:
     std::unique_ptr<ZSTD_DCtx, size_t (*)(ZSTD_DCtx*)> _ctx;
 };
 
-static void extract(std::istream& in, const Trailer& trailer, const fs::path& dir)
+static void extract(std::istream& in, const Trailer& trailer, const fs::path& dir, std::string_view flavor_file)
 {
     PayloadReader reader(in, trailer);
     std::vector<char> buf(1 << 20);
@@ -546,6 +549,13 @@ static void extract(std::istream& in, const Trailer& trailer, const fs::path& di
 
         const auto exec = reader.read<uint8_t>();
         auto size = reader.read<uint64_t>();
+
+        /* the only executables are the flavors: unpack just the one to run */
+        if (exec && name != flavor_file)
+        {
+            reader.skip(size, buf);
+            continue;
+        }
 
         const auto path = dir / name;
         std::ofstream out(path, std::ios::binary);
@@ -603,8 +613,8 @@ int main(int argc, char** argv)
     /* for make-native.py --pgo */
     if (argc == 2 && std::string_view(argv[1]) == "--flavors")
     {
-        for (const auto flavor : supported_flavors())
-            std::println("{}", flavor);
+        for (const auto& flavor : supported_flavors())
+            std::println("{}", flavor.name);
         return 0;
     }
 
@@ -613,23 +623,29 @@ int main(int argc, char** argv)
         const auto self = self_path();
         auto dir = self.parent_path();
 
+        const auto flavors = supported_flavors();
+        if (flavors.empty())
+            throw std::runtime_error(std::format("no {} flavor for this CPU", BASE_NAME));
+
         std::optional<TempDir> temp_dir;
         std::ifstream in(self, std::ios::binary);
 
         if (const auto trailer = find_payload(in, fs::file_size(self)))
         {
             temp_dir.emplace();
-            extract(in, *trailer, temp_dir->path());
+            extract(in, *trailer, temp_dir->path(), flavors.front().file);
             dir = temp_dir->path();
         }
         in.close();
 
-        const auto found = find_flavors(dir, self);
-
-        for (const auto flavor : supported_flavors())
+        for (const auto& flavor : flavors)
         {
-            if (const auto iter = found.find(std::string(flavor)); iter != found.end())
-                return run(iter->second, argv);
+            const auto path = dir / flavor.file;
+            if (!fs::exists(path))
+                continue;
+            if (const auto tag = read_flavor(path); tag != flavor.name)
+                throw std::runtime_error(std::format("{}: flavor {}, expected {}", path.string(), tag.empty() ? "tag missing" : tag, flavor.name));
+            return run(path, argv);
         }
 
         throw std::runtime_error(std::format("no {} flavor for this CPU in {}", BASE_NAME, dir.string()));
