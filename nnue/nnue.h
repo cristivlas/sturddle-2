@@ -22,6 +22,7 @@
 #include "common.h"
 #include "chess.h"
 #include <algorithm>
+#include <format>
 #include <istream>
 #include <stdexcept>
 #include <string>
@@ -294,18 +295,21 @@ namespace nnue
     /* independent sets of sums in the sparse dot, so consecutive dot_adds don't wait on each other */
     constexpr int DOT_SETS = (INSTRSET >= 10) ? 4 : (INSTRSET >= 8) ? 2 : 1;
 
+    /* inputs (activation bytes) packed per int32 block */
+    constexpr int BLOCK_SIZE = sizeof(int32_t);
+
 
 #if 0 /* superseded by the non-zero blocks recorded in activate */
     /** Indices of the 4-byte input blocks that are not all zero, in order; returns their count */
     template <int N>
-    INLINE int find_nonzero_blocks(const uint8_t (&in)[N], int32_t (&blocks)[N / 4])
+    INLINE int find_nonzero_blocks(const uint8_t (&in)[N], int32_t (&blocks)[N / BLOCK_SIZE])
     {
         constexpr int W = VecI32::size();
-        static_assert(N % (4 * W) == 0);
+        static_assert(N % (BLOCK_SIZE * W) == 0);
 
         int count = 0;
-        for (int i = 0; i != N / 4; i += W)
-            count = append_nonzero_lanes(blocks, count, i, VecI32().load_a(&in[4 * i]));
+        for (int i = 0; i != N / BLOCK_SIZE; i += W)
+            count = append_nonzero_lanes(blocks, count, i, VecI32().load_a(&in[BLOCK_SIZE * i]));
         return count;
     }
 #endif /* superseded */
@@ -315,11 +319,11 @@ namespace nnue
      * list the non-zero blocks, return their count
      */
     template <int N>
-    INLINE int activate(const int16_t (&in)[2][N], Color mover, int32_t (&out)[N / 4], block_t (&blocks)[N / 4])
+    INLINE int activate(const int16_t (&in)[2][N], Color mover, int32_t (&out)[N / BLOCK_SIZE], block_t (&blocks)[N / BLOCK_SIZE])
     {
         constexpr int W = VecS16::size();
         constexpr int HALF = N / 2;
-        static_assert(2 * W == VecU8::size() && HALF % (2 * W) == 0 && VecI32::size() * 4 == VecU8::size());
+        static_assert(2 * W == VecU8::size() && HALF % (2 * W) == 0 && VecI32::size() * BLOCK_SIZE == VecU8::size());
 
         const VecS16 zero(0), top(ACT_CLAMP);
 
@@ -340,8 +344,8 @@ namespace nnue
             for (int i = 0; i != HALF; i += 2 * W)
             {
                 const VecU8 bytes = compress_saturated_s2u(product(in[view], i), product(in[view], i + W));
-                bytes.store_a(&out[(offset + i) / 4]);
-                count = append_nonzero_lanes(blocks, count, (offset + i) / 4, VecI32(bytes));
+                bytes.store_a(&out[(offset + i) / BLOCK_SIZE]);
+                count = append_nonzero_lanes(blocks, count, (offset + i) / BLOCK_SIZE, VecI32(bytes));
             }
             offset += HALF;
         }
@@ -363,10 +367,12 @@ namespace nnue
     template <int I, int O, int INPUTS>
     struct BaseLayer<I, O, int8_t, INPUTS, false>
     {
-        static_assert(INPUTS % 4 == 0);
+        static_assert(INPUTS % BLOCK_SIZE == 0);
 
         ALIGN int32_t _b[O]; /* biases */
-        ALIGN int8_t _packed[INPUTS / 4][O][4]; /* weights in the order dot() reads them */
+
+        /* weights in the order dot() reads them */
+        ALIGN int8_t _packed[INPUTS / BLOCK_SIZE][O][BLOCK_SIZE];
     };
 
 
@@ -394,7 +400,7 @@ namespace nnue
 
         INLINE T& packed(int j, int i)
         {
-            return this->_packed[i / 4][j][i % 4];
+            return this->_packed[i / BLOCK_SIZE][j][i % BLOCK_SIZE];
         }
 
         Layer() = default;
@@ -411,7 +417,7 @@ namespace nnue
 
         static std::runtime_error out_of_range(float v, double max, int scale)
         {
-            return std::runtime_error("weight " + std::to_string(v) + " exceeds " + std::to_string(int64_t(max)) + "/" + std::to_string(scale));
+            return std::runtime_error(std::format("weight {} exceeds {}/{}", v, max, scale));
         }
 
         template <typename V>
@@ -471,14 +477,21 @@ namespace nnue
             set_weights(reinterpret_cast<float(&)[I][OUTPUTS]>(*(w.get())), reinterpret_cast<float(&)[OUTPUTS]>(*(b.get())));
         }
 
-        /** Byte activations times int8 weights over the non-zero input blocks, summed in int32, then relu and back to float */
-        INLINE void dot(const int32_t (&input)[INPUTS / 4], const block_t (&blocks)[INPUTS / 4], int count, float (&output)[OUTPUTS]) const
+        /* Byte activations times int8 weights over the non-zero input blocks,
+         * summed in int32, then relu and back to float
+         */
+        INLINE void dot(
+            const int32_t (&input)[INPUTS / BLOCK_SIZE],
+            const block_t (&blocks)[INPUTS / BLOCK_SIZE],
+            int count,
+            float (&output)[OUTPUTS]
+        ) const
         {
             static_assert(PACKED);
 
             constexpr int W = VecI32::size();
             constexpr int ACCS = OUTPUTS / W;
-            static_assert(OUTPUTS % W == 0 && VecS8::size() == 4 * W);
+            static_assert(OUTPUTS % W == 0 && VecS8::size() == BLOCK_SIZE * W);
             constexpr float OUT_SCALE = 1.0f / BIAS_SCALE;
 
             VecI32 acc[DOT_SETS][ACCS];
@@ -657,7 +670,7 @@ namespace nnue
             const auto check = [](int v)
             {
                 if (std::abs(v) > ACC_WEIGHT_MAX)
-                    throw std::runtime_error("accumulator weight " + std::to_string(v) + " exceeds " + std::to_string(ACC_WEIGHT_MAX));
+                    throw std::runtime_error(std::format("accumulator weight {} exceeds {}", v, ACC_WEIGHT_MAX));
             };
             for (const auto b : layer._b)
                 check(b);
@@ -1044,12 +1057,12 @@ namespace nnue
         static_assert(L2::OUTPUTS == L3::INPUTS);
         static_assert(L3::OUTPUTS == OUT::INPUTS);
 
-        ALIGN int32_t l2_in[A::OUTPUTS / 8];
+        ALIGN int32_t l2_in[L2::INPUTS / BLOCK_SIZE];
         ALIGN float l2_out[L2::OUTPUTS];
         ALIGN float l3_out[L3::OUTPUTS];
         ALIGN float output[1]; // eval
 
-        block_t blocks[L2::INPUTS / 4];
+        block_t blocks[L2::INPUTS / BLOCK_SIZE];
         const int count = activate(a.output(), mover, l2_in, blocks);
         l2.dot(l2_in, blocks, count, l2_out);
         l3.dot(l2_out, l3_out, [](const Vector& v) { return relu(v); });

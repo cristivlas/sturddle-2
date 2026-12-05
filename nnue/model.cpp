@@ -97,7 +97,7 @@ static void check_pair_weights(const L2Type& layer, int stack)
         for (const auto& out : block)
             for (const auto w : out)
                 if (std::abs(int(w)) > DOT_PAIR_MAX)
-                    throw std::runtime_error("L2[" + std::to_string(stack) + "] weight " + std::to_string(w) + " exceeds " + std::to_string(DOT_PAIR_MAX));
+                    throw std::runtime_error(std::format("L2[{}] weight {} exceeds {}", stack, w, DOT_PAIR_MAX));
 }
 #endif /* DOT_PAIRS && CHECK_DOT_PAIRS */
 
@@ -124,7 +124,7 @@ void Model::validate_weights_file(const std::filesystem::path& weights_path)
     constexpr auto expected_size = param_count() * sizeof(float);
     const auto file_size = std::filesystem::file_size(weights_path);
     if (file_size != expected_size)
-        throw std::runtime_error(weights_path.string() + ": expected " + std::to_string(expected_size) + " bytes, got " + std::to_string(file_size));
+        throw std::runtime_error(std::format("{}: expected {} bytes, got {}", weights_path.string(), expected_size, file_size));
 }
 
 
