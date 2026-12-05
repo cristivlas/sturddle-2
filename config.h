@@ -379,6 +379,9 @@ DECLARE_VALUE(  NULL_MOVE_MIN_DEPTH,                  3,    2,       5)
 DECLARE_VALUE(  NULL_MOVE_MIN_DRAUGHT,                0,   -1,       7)
 
 /* null_move_reduction */
+#if !ADAPTIVE_NULL_MOVE
+DECLARE_CONST(  NULL_MOVE_REDUCTION,                  4,    2,       5)
+#endif /* !ADAPTIVE_NULL_MOVE */
 DECLARE_VALUE(  NULL_MOVE_REDUCTION_BASE,             4,    2,       5)
 DECLARE_VALUE(  NULL_MOVE_REDUCTION_DEPTH_PCT,       25,   12,     100)
 DECLARE_VALUE(  NULL_MOVE_REDUCTION_DIV,             59,    1,     442)
