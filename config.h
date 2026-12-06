@@ -342,17 +342,19 @@ DECLARE_CONST(  DOUBLE_EXT_MAX,                       3,    0,       5)
 DECLARE_VALUE(  EXCHANGES_MAX_DEPTH,                  4,    2,      32)
 
 #if IMPROVEMENT_EXTENSION
-DECLARE_VALUE(  IMPROVEMENT_EXTEND_DEPTH,             6,    0,      15)
+DECLARE_VALUE(  IMPROVEMENT_EXTEND_DEPTH,             7,    0,      15)
 DECLARE_VALUE(  IMPROVEMENT_EXTEND_MIN_REDUCTION,     4,    1,       8)
-DECLARE_VALUE(  IMPROVEMENT_REDUCE_MARGIN,           60,    0,     200)
+DECLARE_VALUE(  IMPROVEMENT_REDUCE_MARGIN,           58,    0,     200)
 DECLARE_CONST(  IMPROVEMENT_REDUCE_MIN_DEPTH,         2,    1,      15)
 DECLARE_CONST(  IMPROVEMENT_REDUCE_MIN_REDUCTION,     2,    1,       8)
 #endif /* IMPROVEMENT_EXTENSION */
 
 DECLARE_VALUE(  LATE_MOVE_REDUCTION_THRESHOLD,        4,    0,      10)
+DECLARE_VALUE(  LATE_MOVE_THREAT_PCT,                50,    0,     100)
 
 DECLARE_VALUE(  LMR_STABLE_DEPTH_PCT,                55,    0,     100)
 DECLARE_VALUE(  LMR_STABLE_MIN_ITER,                 16,    1,      64)
+DECLARE_VALUE(  LMR_TT_PV,                            2,    0,       4)
 
 DECLARE_VALUE(  LMP_BASE,                             2,    2,       4)
 
@@ -400,10 +402,10 @@ DECLARE_VALUE(  SEE_PRUNING,                          1,    0,       1)
 DECLARE_VALUE(  SEE_PRUNING_DEPTH,                    4,    1,      20)
 DECLARE_VALUE(  SEE_PRUNING_MARGIN,                 -72, -154,     -12)
 
-DECLARE_VALUE(  SINGULAR_DEPTH_SCALE,                57,   30,     100)
-DECLARE_VALUE(  SINGULAR_DOUBLE_EXT_MARGIN,         277,  150,     350)
-DECLARE_VALUE(  SINGULAR_MARGIN_NORMAL,              58,   30,     100)
-DECLARE_VALUE(  SINGULAR_MARGIN_TT_PV,              136,   80,     200)
+DECLARE_VALUE(  SINGULAR_DEPTH_SCALE,                59,   30,     100)
+DECLARE_VALUE(  SINGULAR_DOUBLE_EXT_MARGIN,         308,  150,     350)
+DECLARE_VALUE(  SINGULAR_MARGIN_NORMAL,              61,   30,     100)
+DECLARE_VALUE(  SINGULAR_MARGIN_TT_PV,              129,   80,     200)
 DECLARE_VALUE(  SINGULAR_MIN_DEPTH_PV,                7,    3,      10)
 DECLARE_VALUE(  SINGULAR_MIN_DEPTH_NON_PV,            5,    1,      10)
 

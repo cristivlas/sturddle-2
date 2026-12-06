@@ -1895,6 +1895,72 @@ namespace chess
     }
 
 
+    /*
+     * Move ordering helper.
+     * Computes bonuses for escaping attacks by cheaper pieces and penalties for moving into them.
+     * Cheap approximation: ignores pins and x-rays and treats the mover as still in place.
+     */
+    class Threats
+    {
+        Bitboard _by_pawn = BB_EMPTY;
+        Bitboard _by_minor = BB_EMPTY;  /* pawns and minor pieces */
+        Bitboard _by_rook = BB_EMPTY;   /* pawns, minor pieces and rooks */
+        int _bucket = -1;
+
+        INLINE Bitboard attacked_by_cheaper(PieceType piece_type) const
+        {
+            switch (piece_type)
+            {
+            case QUEEN: return _by_rook;
+            case ROOK: return _by_minor;
+            case BISHOP: case KNIGHT: case PAWN: return _by_pawn;
+            default: return BB_EMPTY;
+            }
+        }
+
+    public:
+        Threats() = default;
+
+        explicit Threats(const State& board)
+        {
+            const auto color = !board.turn;
+            const auto occupied = board.occupied();
+            const auto pawns = board.pieces_mask(PAWN, color);
+            const auto pawns_ahead = color == WHITE ? shift_up(pawns) : shift_down(pawns);
+
+            _bucket = board.grading_bucket();
+            _by_pawn = shift_left(pawns_ahead) | shift_right(pawns_ahead);
+            _by_minor = _by_pawn;
+
+            for_each_square_r(board.pieces_mask(KNIGHT, color), [&](Square square)
+            {
+                _by_minor |= BB_KNIGHT_ATTACKS[square];
+            });
+            for_each_square_r(board.pieces_mask(BISHOP, color), [&](Square square)
+            {
+                _by_minor |= diagonal_attacks(occupied, square);
+            });
+
+            _by_rook = _by_minor;
+
+            for_each_square_r(board.pieces_mask(ROOK, color), [&](Square square)
+            {
+                _by_rook |= rank_and_file_attacks(occupied, square);
+            });
+        }
+
+        INLINE score_t score(const State& board, const BaseMove& move) const
+        {
+            const auto from = move.from_square();
+            const auto piece_type = board.piece_type_at(from);
+            const auto attacked = attacked_by_cheaper(piece_type);
+            const int sign = (attacked & BB_SQUARES[move.to_square()]) ? -1 : (attacked & BB_SQUARES[from]) ? 1 : 0;
+
+            return sign ? sign * board.piece_value_at(from, board.turn, piece_type, _bucket) : 0;
+        }
+    };
+
+
     /**
      * Functions required by codegen.
      */

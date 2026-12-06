@@ -1346,9 +1346,12 @@ namespace search
 
         reduction += _parent->_cut_node && !_parent->is_pv_node();
 
+        /* Reduce less at nodes that are or were on the PV. */
+        reduction -= LMR_TT_PV * (_parent->is_pv_node() || _parent->tt_entry()._pv);
+
         if (_move._group != MoveOrder::TACTICAL_MOVES)
         {
-            reduction += !_parent->has_improved<THEM>();
+            reduction += !_parent->has_improved<US>();
             reduction -= 2 * _parent->is_counter_move(_move);
 
             /*
@@ -1696,6 +1699,8 @@ namespace search
         /* Confidence bar for historical scores */
         const double hist_high = (Phase == 3) ? hist_thresholds[ctxt.iteration()] : 0;
 
+        const Threats threats = (Phase == 4) ? Threats(ctxt.state()) : Threats();
+
         /********************************************************************/
         /* Iterate over pseudo-legal moves                                  */
         /********************************************************************/
@@ -1787,7 +1792,8 @@ namespace search
                     move._group = MoveOrder::LATE_MOVES;
                     incremental_update(move, ctxt);
                     const auto eval = eval_material_for_side_that_moved(*move._state, ctxt._state, move);
-                    move._score = ctxt.history_score(move) / (1 + HISTORY_LOW) + eval;
+                    const auto threat = threats.score(ctxt.state(), move) * LATE_MOVE_THREAT_PCT / 100;
+                    move._score = ctxt.history_score(move) / (1 + HISTORY_LOW) + eval + threat;
                 }
             }
         }

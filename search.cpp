@@ -332,7 +332,8 @@ void TranspositionTable::update_entry(Context& ctxt, TT_Entry& entry, TT_Type ty
     }
     entry._type = type;
     entry._generation = _table.generation();
-    entry._pv = ctxt.is_pv_node();
+    /* A position once on the PV keeps its flag. */
+    entry._pv = ctxt.is_pv_node() || (entry._hash == ctxt.state().hash() && entry._pv);
     entry._eval = ctxt.uncorrected_eval(); /* static eval */
     entry._value = ctxt._score;
     entry._hash_move = ctxt._best_move;
