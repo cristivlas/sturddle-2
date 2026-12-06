@@ -1371,7 +1371,7 @@ namespace search
         }
 
         const auto hist_score = _parent->history_score(_move);
-        if (hist_score > 0 && hist_score < HISTORY_LOW)
+        if (hist_score != 0 && hist_score < HISTORY_LOW)
             ++reduction;
 
         reduction = std::max(1, reduction);

@@ -95,6 +95,7 @@ TranspositionTable::TranspositionTable(const TranspositionTable& other)
     : _countermoves{other._countermoves[BLACK], other._countermoves[WHITE]}
     , _killer_moves(other._killer_moves)
     , _hcounters{other._hcounters[BLACK], other._hcounters[WHITE]}
+    , _cont_history(other._cont_history)
 #if CORRECTION_HISTORY
     , _pawn_correction{other._pawn_correction[BLACK], other._pawn_correction[WHITE]}
 #endif /* CORRECTION_HISTORY */
@@ -126,6 +127,7 @@ void TranspositionTable::swap(TranspositionTable& other) noexcept
     swap(_killer_moves, other._killer_moves);
     swap(_hcounters[BLACK], other._hcounters[BLACK]);
     swap(_hcounters[WHITE], other._hcounters[WHITE]);
+    swap(_cont_history, other._cont_history);
 #if CORRECTION_HISTORY
     swap(_pawn_correction[BLACK], other._pawn_correction[BLACK]);
     swap(_pawn_correction[WHITE], other._pawn_correction[WHITE]);
@@ -225,6 +227,10 @@ void TranspositionTable::clear_history()
         _countermoves[color].clear();
         _hcounters[color].clear();
     }
+
+    for (auto& tables : _cont_history)
+        for (auto& table : tables)
+            table.clear();
 
     _table.increment_generation();
 }
@@ -814,6 +820,9 @@ score_t search::negamax(Context& ctxt, TranspositionTable& table)
         const auto root_depth = table._iteration;
         int move_count = 0, futility = -1;
 
+        std::array<BaseMove, CONT_HISTORY_QUIETS> quiets; /* searched before the cutoff */
+        size_t quiet_count = 0;
+
         score_t a = SCORE_MIN, b = SCORE_MAX, s = SCORE_MIN;
 
         /* iterate over moves */
@@ -1024,7 +1033,11 @@ score_t search::negamax(Context& ctxt, TranspositionTable& table)
                             table.store_killer_move(ctxt);
 
                         if (next_ctxt->depth() >= HISTORY_MIN_DEPTH && !next_ctxt->is_check())
+                        {
                             table.history_update_cutoffs(next_ctxt->_move);
+                            if constexpr(CONTINUATION_HISTORY)
+                                table.cont_history_update(ctxt, next_ctxt->_move, std::span(quiets.data(), quiet_count));
+                        }
                     }
                 }
                 if constexpr(EXTRA_STATS)
@@ -1035,6 +1048,8 @@ score_t search::negamax(Context& ctxt, TranspositionTable& table)
             else if (!next_ctxt->is_capture() && next_ctxt->depth() >= HISTORY_MIN_DEPTH && !next_ctxt->is_check())
             {
                 table.history_update_non_cutoffs(next_ctxt->_move);
+                if (CONTINUATION_HISTORY && next_ctxt->_move && quiet_count < quiets.size())
+                    quiets[quiet_count++] = next_ctxt->_move;
             }
 
             /*

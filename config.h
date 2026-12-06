@@ -421,6 +421,13 @@ DECLARE_VALUE(  WINDOW_HALF,                         25,    5,      50)
 
 GROUP(MoveOrdering)
 
+DECLARE_VALUE(  CONT_HISTORY_BONUS,                 100,    0,     500)
+DECLARE_VALUE(  CONT_HISTORY_BONUS_MAX,            1200,    0,    4096)
+DECLARE_CONST(  CONT_HISTORY_MAX,                 16384,    1,   16384)
+DECLARE_VALUE(  CONT_HISTORY_MUL,                   100,    0,     400)
+DECLARE_CONST(  CONT_HISTORY_PLIES,                   2,    1,       6)
+DECLARE_CONST(  CONT_HISTORY_QUIETS,                 32,    1,      64)
+
 DECLARE_VALUE(  COUNTER_MOVE_BONUS,                 200,  131,     278)
 DECLARE_VALUE(  COUNTER_MOVE_MIN_DEPTH,               2,    0,       5)
 

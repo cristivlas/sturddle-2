@@ -135,6 +135,8 @@ namespace search
 
         const Move* get_next_move(Context& ctxt, score_t futility = 0);
 
+        std::span<ContinuationRow* const> cont_history_rows(const Context&) const;
+
         bool group_quiet_moves() const { return _group_quiet_moves; }
         bool has_moves(Context&);
         bool have_skipped_moves() const { return _have_pruned_moves || _have_quiet_moves; }
@@ -155,6 +157,8 @@ namespace search
             std::swap(_current, other._current);
             std::swap(_reorder_depth, other._reorder_depth);
             std::swap(_state_index, other._state_index);
+            std::swap(_cont_rows, other._cont_rows);
+            std::swap(_cont_rows_count, other._cont_rows_count);
         }
 
     private:
@@ -198,6 +202,10 @@ namespace search
         int         _current = -1;
         int         _reorder_depth = 0; /* depth at which moves were ordered */
         size_t      _state_index = 0;
+
+        /* continuation history rows, keyed by the moves that led to this node; looked up on first use */
+        mutable std::array<ContinuationRow*, CONT_HISTORY_PLIES> _cont_rows;
+        mutable int _cont_rows_count = -1;
     };
 
 
@@ -432,6 +440,7 @@ namespace search
 
         int         history_count(const Move&) const;
         float       history_score(const Move&) const;
+        INLINE auto cont_history_rows() const { return _move_maker.cont_history_rows(*this); }
 
         template<POV pov> score_t improvement() const;
 
@@ -967,6 +976,8 @@ namespace search
 
         auto score = _tt->history_score(_ply, state(), turn(), move);
         score += COUNTER_MOVE_BONUS * is_counter_move(move);
+        if constexpr(CONTINUATION_HISTORY)
+            score += _tt->cont_history_score(*this, move);
         return score;
     }
 
@@ -1572,6 +1583,15 @@ namespace search
                 ctxt.cache_scores();
         }
         return move;
+    }
+
+
+    INLINE std::span<ContinuationRow* const> MoveMaker::cont_history_rows(const Context& ctxt) const
+    {
+        if (_cont_rows_count < 0)
+            _cont_rows_count = ctxt.get_tt()->lookup_cont_history_rows(ctxt, _cont_rows.data());
+
+        return { _cont_rows.data(), size_t(_cont_rows_count) };
     }
 
 

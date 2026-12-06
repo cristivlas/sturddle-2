@@ -92,6 +92,9 @@ constexpr size_t ONE_MEGABYTE = 1024 * 1024;
 /* Collect extra stats for troubleshooting */
 #define EXTRA_STATS                         false
 
+/* History of quiet moves keyed by the previous CONT_HISTORY_PLIES moves */
+#define CONTINUATION_HISTORY                true
+
 /* Adjust static eval by how far off it was for the same pawn structure */
 #define CORRECTION_HISTORY                  true
 

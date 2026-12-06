@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <span>
 #include <thread>
 #include "chess.h"
 #include "hash_table.h"
@@ -163,6 +164,9 @@ namespace search
         T _table[7][64] = {};
     };
 
+    /* Continuation history: scores of moves, by piece type and destination, that follow a given previous move */
+    using ContinuationRow = std::array<std::array<int16_t, 64>, 7>;
+
     using KillerMoves = std::array<Move, 2>;
     using KillerMovesTable = std::array<KillerMoves, PLY_MAX>;
 
@@ -286,6 +290,16 @@ namespace search
 
         KillerMovesTable    _killer_moves; /* killer moves at each ply */
         HistoryCounters     _hcounters[2]; /* History heuristic counters. */
+
+        /* [previous move][move] scores, by side to move and by how far back the previous move is */
+        using ContinuationTable = PieceMoveTable<ContinuationRow>;
+        using ContinuationTables = std::array<ContinuationTable, CONT_HISTORY_PLIES>;
+        std::vector<ContinuationTables> _cont_history = std::vector<ContinuationTables>(CONTINUATION_HISTORY ? 2 : 0);
+
+        template<typename C, typename F>
+        static void visit_cont_history(const C&, const BaseMove&, F&&);
+        template<typename C> void cont_history_adjust(const C&, const BaseMove&, int delta);
+
     #if CORRECTION_HISTORY
        /*
         * The idea is that static eval (NNUE) errors tend to repeat for the same pawn structure.
@@ -387,6 +401,10 @@ namespace search
 
         void history_update_cutoffs(const Move&);
         void history_update_non_cutoffs(const Move&);
+
+        template<typename C> int lookup_cont_history_rows(const C&, ContinuationRow* rows[]);
+        template<typename C> float cont_history_score(const C&, const BaseMove&) const;
+        template<typename C> void cont_history_update(const C&, const BaseMove&, std::span<const BaseMove> quiets);
 
     #if CORRECTION_HISTORY
         score_t eval_correction(const State& state) const
@@ -602,6 +620,68 @@ namespace search
 
             ctxt.set_counter_move(ctxt._cutoff_move);
         }
+    }
+
+
+    /* Rows keyed by the moves that led to ctxt, most recent first; returns how many. */
+    template<typename C>
+    INLINE int TranspositionTable::lookup_cont_history_rows(const C& ctxt, ContinuationRow* rows[])
+    {
+        int count = 0;
+
+        for (const C* prev = &ctxt; count < CONT_HISTORY_PLIES && prev && prev->_move; prev = prev->_parent)
+        {
+            const auto piece_type = prev->state().piece_type_at(prev->_move.to_square());
+            rows[count] = &_cont_history[ctxt.turn()][count].lookup(piece_type, prev->_move);
+            ++count;
+        }
+        return count;
+    }
+
+
+    /* Call f with the table entry of move (made at ctxt) keyed by each of the previous moves. */
+    template<typename C, typename F>
+    INLINE void TranspositionTable::visit_cont_history(const C& ctxt, const BaseMove& move, F&& f)
+    {
+        const auto piece_type = ctxt.state().piece_type_at(move.from_square());
+        const auto to_square = move.to_square();
+
+        for (auto* row : ctxt.cont_history_rows())
+            f((*row)[piece_type][to_square]);
+    }
+
+
+    template<typename C>
+    INLINE float TranspositionTable::cont_history_score(const C& ctxt, const BaseMove& move) const
+    {
+        int score = 0;
+        visit_cont_history(ctxt, move, [&score](int16_t value) { score += value; });
+
+        return float(CONT_HISTORY_MUL) * score / CONT_HISTORY_MAX;
+    }
+
+
+    template<typename C>
+    INLINE void TranspositionTable::cont_history_adjust(const C& ctxt, const BaseMove& move, int delta)
+    {
+        visit_cont_history(ctxt, move, [delta](int16_t& value)
+        {
+            /* gravity: the closer to the bound, the smaller the change */
+            value += delta - value * abs(delta) / CONT_HISTORY_MAX;
+        });
+    }
+
+
+    /* Bonus for the move that caused the cutoff, malus for the quiet moves searched before it. */
+    template<typename C>
+    INLINE void TranspositionTable::cont_history_update(const C& ctxt, const BaseMove& move, std::span<const BaseMove> quiets)
+    {
+        const int bonus = std::min<int>(CONT_HISTORY_BONUS * ctxt.depth(), CONT_HISTORY_BONUS_MAX);
+
+        cont_history_adjust(ctxt, move, bonus);
+
+        for (const auto& quiet : quiets)
+            cont_history_adjust(ctxt, quiet, -bonus);
     }
 
 
