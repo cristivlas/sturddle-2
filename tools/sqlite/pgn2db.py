@@ -5,6 +5,7 @@ import os
 import re
 import chess
 import chess.pgn as pgn
+import chess.syzygy
 import logging
 import random
 from dbutils.sqlite import SQLConn
@@ -17,6 +18,7 @@ DEPTH_RE = re.compile(r'\s*[+-]?[\w.,#]+/(\d+)')
 class Statistics:
     def __init__(self, args):
         self.color = args.color
+        self.syzygy = args.syzygy
         self.positions_parsed = 0
         self.positions_filtered_book = 0
         self.positions_filtered_check = 0
@@ -37,6 +39,7 @@ class Statistics:
         self.games_below_min_elo = 0
         self.games_lost_on_time = 0
         self.games_filtered_opening = 0
+        self.games_readjudicated = 0
 
     def log_summary(self):
         total_filtered = (
@@ -89,6 +92,8 @@ class Statistics:
         logging.info(f"Games below ELO requirements: {self.games_below_min_elo:,}")
         logging.info(f"Games lost on time: {self.games_lost_on_time:,}")
         logging.info(f"Games filtered by opening: {self.games_filtered_opening:,}")
+        if self.syzygy:
+            logging.info(f"Games re-adjudicated (syzygy): {self.games_readjudicated:,}")
 
         if total_games > 0:
             logging.info(f"  - White wins: {self.white_wins:,} ({self.white_wins/total_games*100:.2f}%)")
@@ -120,7 +125,28 @@ def get_game_outcome(game, stats):
         return None, None  # Game in progress or unknown result
 
 
-def pgn_to_epd(args, game, stats):
+def count_outcome(stats, white_outcome, delta):
+    if white_outcome > 0:
+        stats.white_wins += delta
+    elif white_outcome < 0:
+        stats.black_wins += delta
+    else:
+        stats.draws += delta
+
+
+def tablebase_outcome(tablebase, board):
+    """Game outcome from white's side; cursed wins and blessed losses are draws."""
+    wdl = tablebase.probe_wdl(board)
+    outcome = (wdl > 1) - (wdl < -1)
+    return outcome if board.turn else -outcome
+
+
+def is_mismatch(score, outcome, threshold):
+    """Eval strongly disagrees with the outcome, both from the side to move."""
+    return (score > threshold and outcome == -1) or (score < -threshold and outcome == 1)
+
+
+def pgn_to_epd(args, game, stats, tablebase, tb_pieces):
     """
     Extracts positions with evaluations and their corresponding next move (best response)
     Returns a list of (epd, score, move_uci, move_san, move_from, move_to, outcome) tuples
@@ -150,7 +176,13 @@ def pgn_to_epd(args, game, stats):
 
     mainline = list(game.mainline())
     ply_count = len(mainline)
+    tb_outcome = None
     for node_index in range(ply_count):
+        # the first tablebase position decides the game, the moves after it are dropped
+        if tablebase and not board.castling_rights and chess.popcount(board.occupied) <= tb_pieces:
+            tb_outcome = tablebase_outcome(tablebase, board)
+            break
+
         current_node = mainline[node_index]
         stats.positions_parsed += 1
 
@@ -300,23 +332,26 @@ def pgn_to_epd(args, game, stats):
         outcome = white_outcome if side_to_move else black_outcome
 
         # Filter positions where eval strongly disagrees with game outcome
-        # score > 0 means side-to-move is winning, outcome = 1 means side-to-move won
-        if args.discard_mismatch:
-            threshold = args.discard_mismatch
-            # Strong advantage for side-to-move but they lost
-            if score > threshold and outcome == -1:
-                logging.debug(f'--- mismatch: score {score} but lost\n')
-                stats.positions_filtered_mismatch += 1
-                continue
-            # Strong disadvantage for side-to-move but they won
-            if score < -threshold and outcome == 1:
-                logging.debug(f'--- mismatch: score {score} but won\n')
-                stats.positions_filtered_mismatch += 1
-                continue
+        # (with --syzygy, after the game, once the outcome is final)
+        if args.discard_mismatch and not tablebase and is_mismatch(score, outcome, args.discard_mismatch):
+            logging.debug(f'--- mismatch: score {score}, outcome {outcome}\n')
+            stats.positions_filtered_mismatch += 1
+            continue
 
         logging.debug(f"{['black', 'white'][side_to_move]} score: {score}, result: {outcome} ({game.headers.get('Result', '*')})")
         logging.debug(f"+++ {epd}, {score}, {current_move.uci()}, {move_san}, {outcome}\n")
         epd_list.append((epd, score, current_move.uci(), move_san, move_from, move_to, outcome))
+
+    if tb_outcome is not None and tb_outcome != white_outcome:
+        stats.games_readjudicated += 1
+        count_outcome(stats, white_outcome, -1)
+        count_outcome(stats, tb_outcome, 1)
+        epd_list = [e[:-1] + (tb_outcome if e[0].split()[1] == 'w' else -tb_outcome,) for e in epd_list]
+
+    if args.discard_mismatch and tablebase:
+        kept = [e for e in epd_list if not is_mismatch(e[1], e[-1], args.discard_mismatch)]
+        stats.positions_filtered_mismatch += len(epd_list) - len(kept)
+        epd_list = kept
 
     return epd_list
 
@@ -392,6 +427,14 @@ def main(args, stats):
     # Load allowed openings if specified
     allowed_openings = load_openings(args.openings)
 
+    tablebase, tb_pieces = None, 0
+    if args.syzygy:
+        tablebase = chess.syzygy.open_tablebase(args.syzygy)
+        if not tablebase.wdl:
+            raise SystemExit(f'no syzygy tables in {args.syzygy}')
+        tb_pieces = max(len(name) - 1 for name in tablebase.wdl)  # 'KQvK': 3 pieces
+        logging.info(f"Syzygy: {len(tablebase.wdl)} tables, up to {tb_pieces} pieces")
+
     with SQLConn(args.output) as sqlconn:
         # Use EPD as primary key to eliminate duplicates.
         pk = 'PRIMARY KEY' if args.unique else ''
@@ -446,7 +489,7 @@ def main(args, stats):
                     stats.games_lost_on_time += 1
                     continue
 
-                epd_list = pgn_to_epd(args, game, stats)
+                epd_list = pgn_to_epd(args, game, stats, tablebase, tb_pieces)
 
                 if not epd_list:
                     continue
@@ -506,6 +549,7 @@ if __name__ == '__main__':
     parser.add_argument('--unique', action='store_true', dest='unique', default=True, help="store unique positions (use EPD as primary key, default: True)")
     parser.add_argument('--no-unique', action='store_false', dest='unique', help="allow multiple entries for a position (no EPD primary key)")
     parser.add_argument('--strong-black', action='store_true', help='discard games where black player is weaker than white')
+    parser.add_argument('--syzygy', help='syzygy dir: the first tablebase position decides the game, later moves are dropped')
 
     args = parser.parse_args()
 
