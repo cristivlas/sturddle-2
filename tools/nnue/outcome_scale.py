@@ -11,6 +11,8 @@ FILES_EFGH = np.uint64(0xF0F0F0F0F0F0F0F0)
 
 KING_LABELS = ["QQ", "QK", "KQ", "KK"]  # white side / black side of the board
 OUTCOME_SIDE_KEYS = ("outcome_scale_wtm", "outcome_scale_btm")  # per-side profile keys, as train_torch
+Z95 = 1.96
+RETRY_GROWTH = 2  # --strict: sample and --max-rows growth per retry
 
 
 def popcount(bb):
@@ -125,8 +127,50 @@ def fit_scale(cp, y, beta=1.0 / 400.0):
     return s if 1.0 <= s <= 100000.0 else float("nan")
 
 
-def main(args):
-    cp_parts, y_parts, bucket_parts, member_parts, stm_parts = [], [], [], [], []
+def fit_ci(cp, y, cluster):
+    """(S, 95% CI half-width of S), the CI clustered by read batch since a batch shares games."""
+    s = fit_scale(cp, y)
+    if not np.isfinite(s):
+        return s, float("nan")
+    beta = 1.0 / s
+    p = 1.0 / (1.0 + np.exp(-np.clip(beta * cp, -30.0, 30.0)))
+    hess = np.dot(p * (1.0 - p), cp * cp)
+    ids, inverse = np.unique(cluster, return_inverse=True)
+    if len(ids) < 2:
+        return s, float("nan")
+    g = np.bincount(inverse, weights=(p - y) * cp)
+    var = np.sum(g * g) * len(ids) / (len(ids) - 1)  # small-cluster correction
+    return s, Z95 * np.sqrt(var) / hess / beta**2
+
+
+def fit_columns(cp, y, cluster, sels):
+    """S and CI% table columns, one pair per row selection."""
+    cols = ""
+    for sel in sels:
+        sb, ci = fit_ci(cp[sel], y[sel], cluster[sel])
+        cols += f" {sb:>7.1f} {100.0 * ci / sb:>5.1f}"
+    return cols
+
+
+def strict_fits(cp, y, cluster, member_ids, buckets, wtm, num_members, max_ci):
+    """Per member {profile key: S per bucket}, and the fits wider than max_ci * S."""
+    keys = ("outcome_scale",) + OUTCOME_SIDE_KEYS
+    fits, loose = [], []
+    for m in range(num_members):
+        fits.append({k: [] for k in keys})
+        for b in range(16):
+            sel = (member_ids == m) & (buckets == b)
+            for k, ssel in zip(keys, (sel, sel & wtm, sel & ~wtm)):
+                sb, ci = fit_ci(cp[ssel], y[ssel], cluster[ssel])
+                fits[m][k].append(round(float(sb), 1))
+                if not ci <= max_ci * sb:
+                    loose.append((m, b, k, int(ssel.sum()), sb, ci))
+    return fits, loose
+
+
+def read_rows(args):
+    """Sampled rows of args.input with ratios applied, member info, and whether --max-rows thinned them."""
+    cp_parts, y_parts, bucket_parts, member_parts, stm_parts, cluster_parts = [], [], [], [], [], []
     member_paths = []
     for path in args.input:
         with h5py.File(path, "r") as hf:
@@ -161,6 +205,7 @@ def main(args):
                 bucket_parts.append(buckets)
                 member_parts.append(member_ids)
                 stm_parts.append(block[:, 12][mask] == 1)
+                cluster_parts.append(np.full(int(mask.sum()), len(cluster_parts)))
                 if (n + 1) % 50 == 0 or n + 1 == len(indices):
                     print(f"\r{n + 1}/{len(indices)} batches", end="", flush=True)
             print()
@@ -170,12 +215,37 @@ def main(args):
     buckets = np.concatenate(bucket_parts)
     member_ids = np.concatenate(member_parts)
     wtm = np.concatenate(stm_parts)
-    if args.max_rows and len(cp) > args.max_rows:
+    cluster = np.concatenate(cluster_parts)
+    thinned = bool(args.max_rows) and len(cp) > args.max_rows
+    if thinned:
         keep = np.random.choice(len(cp), args.max_rows, replace=False)
-        cp, y, buckets, member_ids, wtm = cp[keep], y[keep], buckets[keep], member_ids[keep], wtm[keep]
+        cp, y, buckets, member_ids = cp[keep], y[keep], buckets[keep], member_ids[keep]
+        wtm, cluster = wtm[keep], cluster[keep]
+    return cp, y, buckets, member_ids, wtm, cluster, member_paths, member_profiles, member_engines, thinned
+
+
+def main(args):
+    while True:
+        rows = read_rows(args)
+        cp, y, buckets, member_ids, wtm, cluster, member_paths, member_profiles, member_engines, thinned = rows
+        if not args.strict:
+            break
+        fits, loose = strict_fits(cp, y, cluster, member_ids, buckets, wtm, len(member_paths), args.max_ci)
+        if not loose:
+            break
+        for m, b, k, n, sb, ci in loose:
+            print(f"{member_paths[m]}: bucket {b} {k}: {n:,} rows, S {sb:.1f} +-{ci:.1f}, max +-{args.max_ci:.0%}")
+        if (not args.sample or args.sample >= 1.0) and not thinned:
+            raise SystemExit("--strict: fits above still too wide or failed, with all of the data")
+        if args.sample:
+            args.sample = min(1.0, args.sample * RETRY_GROWTH)
+        if args.max_rows:
+            args.max_rows *= RETRY_GROWTH
+        print(f"--strict: retrying with --sample {args.sample} --max-rows {args.max_rows}")
 
     print(
-        f"{'bucket':>6} {'pawns':>7} {'kings':>5} {'n':>12} {'draw%':>6} {'|cp|':>6} {'S':>7} {'S.wtm':>7} {'S.btm':>7}"
+        f"{'bucket':>6} {'pawns':>7} {'kings':>5} {'n':>12} {'n.wtm':>12} {'n.btm':>12} {'draw%':>6} {'|cp|':>6}"
+        f" {'S':>7} {'ci%':>5} {'S.wtm':>7} {'ci%':>5} {'S.btm':>7} {'ci%':>5}"
     )
     for b in range(16):
         sel = buckets == b
@@ -183,26 +253,21 @@ def main(args):
         pawn_id, king_id = divmod(b, 4)
         pawns = "0-4" if pawn_id == 0 else f"{pawn_id * 4 + 1}-{pawn_id * 4 + 4}"
         row = f"{b:>6} {pawns:>7} {KING_LABELS[king_id]:>5} {n:>12,}"
+        row += f" {int((sel & wtm).sum()):>12,} {int((sel & ~wtm).sum()):>12,}"
         if n:
-            sb = fit_scale(cp[sel], y[sel])
-            s_wtm = fit_scale(cp[sel & wtm], y[sel & wtm])
-            s_btm = fit_scale(cp[sel & ~wtm], y[sel & ~wtm])
-            row += (
-                f" {100.0 * np.mean(y[sel] == 0.5):>6.2f} {np.mean(np.abs(cp[sel])):>6.0f}"
-                f" {sb:>7.1f} {s_wtm:>7.1f} {s_btm:>7.1f}"
-            )
+            row += f" {100.0 * np.mean(y[sel] == 0.5):>6.2f} {np.mean(np.abs(cp[sel])):>6.0f}"
+            row += fit_columns(cp, y, cluster, (sel, sel & wtm, sel & ~wtm))
         print(row)
 
-    s = fit_scale(cp, y)
-    s_wtm = fit_scale(cp[wtm], y[wtm])
-    s_btm = fit_scale(cp[~wtm], y[~wtm])
     print(
-        f"{'overall':>33} {len(cp):>12,} {100.0 * np.mean(y == 0.5):>6.2f} {np.mean(np.abs(cp)):>6.0f}"
-        f" {s:>7.1f} {s_wtm:>7.1f} {s_btm:>7.1f}"
+        f"{'overall':>20} {len(cp):>12,} {int(wtm.sum()):>12,} {int((~wtm).sum()):>12,}"
+        f" {100.0 * np.mean(y == 0.5):>6.2f} {np.mean(np.abs(cp)):>6.0f}"
+        + fit_columns(cp, y, cluster, (slice(None), wtm, ~wtm))
     )
+    s = fit_scale(cp, y)
 
     if args.update_profile:
-        # Fit each member on its own rows and write its sidecar (thin buckets -> member overall)
+        # Fit each member on its own rows and write its sidecar (without --strict: thin buckets -> member overall)
         sidecars = [mpath + ".profile.json" for mpath in member_paths]
         if args.alt_profile_dir:
             sidecars = [os.path.join(args.alt_profile_dir, os.path.basename(s)) for s in sidecars]
@@ -223,15 +288,18 @@ def main(args):
             if not np.isfinite(ms):
                 print(f"{mpath}: fit diverged, skipped")
                 continue
-            scales, sides = [], {k: [] for k in OUTCOME_SIDE_KEYS}
-            for b in range(16):
-                sel = msel & (buckets == b)
-                sb = fit_scale(cp[sel], y[sel]) if sel.sum() >= args.min_n else float("nan")
-                scales.append(round(float(sb if np.isfinite(sb) else ms), 1))
-                for k, side in zip(OUTCOME_SIDE_KEYS, (wtm, ~wtm)):  # thin side: the bucket's pooled S
-                    ss = sel & side
-                    s_side = fit_scale(cp[ss], y[ss]) if ss.sum() >= args.min_n else float("nan")
-                    sides[k].append(round(float(s_side if np.isfinite(s_side) else scales[-1]), 1))
+            if args.strict:
+                scales, sides = fits[m]["outcome_scale"], {k: fits[m][k] for k in OUTCOME_SIDE_KEYS}
+            else:
+                scales, sides = [], {k: [] for k in OUTCOME_SIDE_KEYS}
+                for b in range(16):
+                    sel = msel & (buckets == b)
+                    sb = fit_scale(cp[sel], y[sel]) if sel.sum() >= args.min_n else float("nan")
+                    scales.append(round(float(sb if np.isfinite(sb) else ms), 1))
+                    for k, side in zip(OUTCOME_SIDE_KEYS, (wtm, ~wtm)):  # thin side: the bucket's pooled S
+                        ss = sel & side
+                        s_side = fit_scale(cp[ss], y[ss]) if ss.sum() >= args.min_n else float("nan")
+                        sides[k].append(round(float(s_side if np.isfinite(s_side) else scales[-1]), 1))
             sidecar = sidecars[m]
             profile = {}
             if os.path.exists(sidecar):
@@ -284,11 +352,15 @@ if __name__ == "__main__":
         action="store_true",
         help="fit each VDS member separately and write outcome_scale into its sidecar",
     )
-    parser.add_argument("--min-n", type=int, default=50_000, help="buckets with fewer rows fall back to the overall S")
+    parser.add_argument("--min-n", type=int, default=50_000, help="no --strict: thinner buckets use the overall S")
+    parser.add_argument("--strict", action=argparse.BooleanOptionalAction, help="no fallback: resample, else fail")
+    parser.add_argument("--max-ci", type=float, default=0.05, help="--strict: max 95%% CI of S, fraction of S")
     args = parser.parse_args()
 
     if args.update_profile and (args.raw or len(args.input) != 1):
         parser.error("--update-profile requires a single input file and no --raw (S must be in corrected domain)")
+    if args.strict and not args.update_profile:
+        parser.error("--strict requires --update-profile")
     if args.alt_profile_dir and not args.update_profile and not os.path.isdir(args.alt_profile_dir):
         parser.error(f"--alt-profile-dir: {args.alt_profile_dir} not found")
 
