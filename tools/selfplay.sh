@@ -97,6 +97,9 @@ GAMES=${1:-$GAMES_DEFAULT}
 [[ $PLIES =~ ^[0-9]+$ ]] || die "plies must be an integer, got '$PLIES'"
 (( PLIES >= 1 )) || die "plies must be >= 1"
 
+[[ $HASH =~ ^[1-9][0-9]*$ ]] || die "hash must be a positive integer, got '$HASH'"
+[[ $DEPTH =~ ^[1-9][0-9]*$ ]] || die "depth must be a positive integer, got '$DEPTH'"
+
 USE_NUMA=0
 [[ -n $NODE ]] && USE_NUMA=1
 
@@ -155,6 +158,7 @@ GUID=$(cat /proc/sys/kernel/random/uuid)
 SEED=${SEED:-$(( (RANDOM << 15 | RANDOM) & 0x7fffffff ))}
 PGN="$OUTDIR/train-data-$GUID.pgn"
 LOG="$OUTDIR/train-data-$GUID.log"
+CONFIG="$OUTDIR/train-data-$GUID.json"
 
 ENGINE_NAME=${ENGINE##*/}
 ENGINE_OPTS=()
@@ -180,6 +184,7 @@ CMD+=("$FASTCHESS"
     -recover
     -pgnout file="$PGN"
     -log file="$LOG" level=warn
+    -config outname="$CONFIG"
 )
 
 echo "$WHERE ($MAX_CPU cpus) | concurrency $CONCURRENCY x $THREADS thread(s) | $GAMES games | seed $SEED"
