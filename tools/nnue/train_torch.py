@@ -22,6 +22,7 @@ import torch.nn.functional as F
 # Architecture constants (keep in sync with nnue.h / model.h)
 ACTIVE_INPUTS = 768
 MAX_PIECES = 32
+MOVE_FROM_COL = 13  # model input column of the move's from-square, with --move-grad
 ACCUMULATOR_SIZE = 1024  # per perspective
 L1_INPUTS = ACCUMULATOR_SIZE  # 2 views x half the accumulator
 KING_BLOCKS = 32  # king bucket x opponent queen
@@ -210,6 +211,7 @@ class NNUE(nn.Module):
         self.hidden_2 = Stacked(L1_INPUTS, HIDDEN_2, init_std=math.sqrt(2.0 / L1_INPUTS))
         self.hidden_3 = Stacked(HIDDEN_2, HIDDEN_3, init_std=math.sqrt(2.0 / HIDDEN_2))
         self.out = Stacked(HIDDEN_3, 1)
+        self.move_grad = 0.0  # --move-grad
 
     def accumulator(self, packed, quant):
         """Linear accumulator halves (white view, black view), each (B, ACCUMULATOR_SIZE)."""
@@ -218,8 +220,19 @@ class NNUE(nn.Module):
         block, mirrored = king_block(views)
         with exact_fp32(packed.device, quant):
             both = self.hidden_1a(mirror_files(views, mirrored), block, quant)
+            if self.training and self.move_grad and packed.shape[1] > MOVE_FROM_COL:
+                both = both + self.move_grad * self.moved_piece_grad(packed, block, mirrored)
         n = packed.shape[0]
         return both[:n], both[n:]
+
+    def moved_piece_grad(self, packed, block, mirrored):
+        """Zero in the forward pass; backward adds the gradient of the moved piece's hidden_1a row."""
+        from_sq = packed[:, MOVE_FROM_COL:]
+        white = unpack_bits(packed & (torch.ones_like(from_sq) << from_sq))
+        views = mirror_files(torch.cat([white, black_view(white)], dim=0), mirrored)
+        rows = block * self.hidden_1a.in_features + views.argmax(dim=1)
+        e = self.hidden_1a.weight[rows] * views.any(dim=1, keepdim=True)
+        return e - e.detach()
 
     def forward(self, packed, with_act=False):
         """with_act: also return the hidden_2 inputs, (B, L1_INPUTS), for --sparsity."""
@@ -417,6 +430,7 @@ class H5Batches(torch.utils.data.Dataset):
         self.indices = np.empty((0, self.slices_per_batch), dtype=np.int64)  # until reshuffle()
         self.offset = 0
         self.invalid = 0  # rows read without one king per side, per process
+        self.move_from = False  # append the move's from-square to x (--move-grad)
         self.hf = None  # lazy per-worker
 
     def set_default_outcome_scale(self, s):
@@ -456,6 +470,9 @@ class H5Batches(torch.utils.data.Dataset):
         data.id.read(h5py.h5s.create_simple(rows.shape), space, rows)
 
         x = rows[:, : self.feature_count].astype(np.int64)
+        if self.move_from:
+            from_sq = rows[:, self.feature_count + 2 : self.feature_count + 3].astype(np.int64)
+            x = np.concatenate([x, from_sq], axis=1)
 
         # Member (source file) of each row, for per-member label-scale profiles
         member_ids = None
@@ -756,6 +773,7 @@ def main(args):
             torch.cuda.set_per_process_memory_fraction(min(1.0, args.mem_limit * 1024 * 1024 / total), device=i)
 
     model = NNUE(qat=args.quant_round).to(device)
+    model.move_grad = args.move_grad
     src = args.import_file or (args.model if args.model and os.path.exists(args.model) else None)
     if src:
         load_bin(model, src)
@@ -828,6 +846,10 @@ def main(args):
         profile_ratios=profile_ratios,
         outcome_scale=math.nan if args.outcome_scale is None else args.outcome_scale,
     )
+    if args.move_grad:
+        if ds.cols <= ds.feature_count + 2:
+            raise SystemExit(f"{args.input}: no move columns for --move-grad")
+        ds.move_from = True
     if args.outcome_scale is None:
         args.outcome_scale, ci = fit_outcome_scale(ds)
         ds.set_default_outcome_scale(args.outcome_scale)
@@ -962,6 +984,7 @@ if __name__ == "__main__":
     p.add_argument("-s", "--outcome-smoothing", type=float, default=0.025)
     p.add_argument("-d", "--decay", type=float)
     p.add_argument("--sparsity", type=float, default=0.0, help="L1 penalty weight on activations (0 = off)")
+    p.add_argument("--move-grad", type=float, default=0.0, help="extra gradient on the moved piece's inputs (0 = off)")
     p.add_argument("-L", "--logfile", default="train_torch.log")
     p.add_argument("--import-file", help="load weights.bin to continue training")
     p.add_argument("--optimizer", choices=["sgd", "adam", "amsgrad"], default="sgd")
@@ -1007,6 +1030,8 @@ if __name__ == "__main__":
         p.error("--loss-power must be >= 1")
     if args.sparsity < 0:
         p.error("--sparsity must be >= 0")
+    if args.move_grad < 0:
+        p.error("--move-grad must be >= 0")
     if not 0 < args.slice_rows <= args.batch_size or args.batch_size % args.slice_rows:
         p.error("--slice-rows must divide --batch-size")
     if args.ema < 0:
