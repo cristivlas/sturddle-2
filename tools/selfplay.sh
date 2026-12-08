@@ -13,6 +13,7 @@ ENGINE=${ENGINE:-$ROOT/dist/sturddle-2.8.0-Linux-x86_64}
 TB=${TB:-$HOME/Projects/syzygy/3-4-5}
 BOOK=${BOOK:-$ROOT/tuneup/books/megabook.epd}
 HASH=${HASH:-256}
+THREADS=${THREADS:-1}
 DEPTH=${DEPTH:-16}
 PLIES=${PLIES:-2}
 OUTDIR=${OUTDIR:-$ROOT/train-data}
@@ -32,8 +33,8 @@ Options:
                     Omit to run unpinned on the whole machine.
   -j, --concurrency <n>
                     concurrent games. Default: CPUs on the node when --node is
-                    given, else all CPUs available to this process. More than
-                    that is an error.
+                    given, else all CPUs available to this process, divided by
+                    THREADS. More than that is an error.
   -b, --book <path> opening book (default: $BOOK)
   -f, --format <fmt>
                     book format: epd or pgn. Default: inferred from the book's
@@ -48,7 +49,7 @@ Options:
   -h, --help        this text
 
 Env overrides:
-  FASTCHESS ENGINE TB BOOK BOOK_FORMAT PLIES HASH DEPTH CONCURRENCY OUTDIR LOG_DIR SEED
+  FASTCHESS ENGINE TB BOOK BOOK_FORMAT PLIES HASH THREADS DEPTH CONCURRENCY OUTDIR LOG_DIR SEED
 
 Examples:
   ${0##*/}                       # unpinned, 1M games, all CPUs
@@ -138,10 +139,12 @@ else
     WHERE="unpinned"
 fi
 
-CONCURRENCY=${CONCURRENCY:-$MAX_CPU}
-[[ $CONCURRENCY =~ ^[0-9]+$ ]] || die "concurrency must be an integer, got '$CONCURRENCY'"
-(( CONCURRENCY >= 1 )) || die "concurrency must be >= 1"
-(( CONCURRENCY <= MAX_CPU )) || die "concurrency $CONCURRENCY exceeds $MAX_CPU available CPU(s) ($WHERE)"
+[[ $THREADS =~ ^[1-9][0-9]*$ ]] || die "threads must be a positive integer, got '$THREADS'"
+(( THREADS <= MAX_CPU )) || die "threads $THREADS exceeds $MAX_CPU available CPU(s) ($WHERE)"
+
+CONCURRENCY=${CONCURRENCY:-$(( MAX_CPU / THREADS ))}
+[[ $CONCURRENCY =~ ^[1-9][0-9]*$ ]] || die "concurrency must be a positive integer, got '$CONCURRENCY'"
+(( CONCURRENCY * THREADS <= MAX_CPU )) || die "concurrency $CONCURRENCY x $THREADS thread(s) exceeds $MAX_CPU available CPU(s) ($WHERE)"
 
 WANT_MB=$(( HASH * 2 * CONCURRENCY ))           # two engines per game
 if [[ -n ${FREE_MB:-} ]] && (( WANT_MB > FREE_MB * 85 / 100 )); then
@@ -168,7 +171,7 @@ CMD+=("$FASTCHESS"
     -engine cmd="$ENGINE" name="$ENGINE_NAME-w" "${ENGINE_OPTS[@]+"${ENGINE_OPTS[@]}"}"
     -engine cmd="$ENGINE" name="$ENGINE_NAME-b" "${ENGINE_OPTS[@]+"${ENGINE_OPTS[@]}"}"
     -each proto=uci tc=inf depth="$DEPTH"
-          option.Threads=1 option.Hash="$HASH"
+          option.Threads="$THREADS" option.Hash="$HASH"
           option.SyzygyPath="$TB"
     -rounds "$GAMES" -games 1 -repeat 1 -concurrency "$CONCURRENCY"
     -openings file="$BOOK" format="$BOOK_FORMAT" order=random plies="$PLIES"
@@ -179,7 +182,7 @@ CMD+=("$FASTCHESS"
     -log file="$LOG" level=warn
 )
 
-echo "$WHERE ($MAX_CPU cpus) | concurrency $CONCURRENCY | $GAMES games | seed $SEED"
+echo "$WHERE ($MAX_CPU cpus) | concurrency $CONCURRENCY x $THREADS thread(s) | $GAMES games | seed $SEED"
 echo "book ${BOOK##*/} ($BOOK_FORMAT, $PLIES plies)"
 echo "-> $PGN"
 
