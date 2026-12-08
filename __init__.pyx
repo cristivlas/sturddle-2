@@ -1234,8 +1234,8 @@ def board_from_fen(fen: str):
 def epd_native(state: BoardState):
     '''
     Serialize a BoardState via the native C++ chess::epd::to_string,
-    bypassing the Python callback used by Context::epd(). For cross-checking
-    against python-chess board.epd() in unit tests.
+    bypassing the Python callback used by Context::epd(). The output matches
+    python-chess board.epd().
     '''
     return epd_to_string(state._state).decode()
 

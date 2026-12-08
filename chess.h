@@ -2170,10 +2170,9 @@ namespace chess
             /* en passant target
              *
              * Match python-chess Board.epd() behavior: emit the ep square only
-             * if there is an opposing pawn that could capture en passant next
-             * move (pseudo-legal). Otherwise emit '-'. The raw field is still
-             * round-trip safe through parse_fen since parse_en_passant_target
-             * accepts '-'.
+             * if the side to move has a legal en passant capture. Otherwise
+             * emit '-'. The raw field is still round-trip safe through
+             * parse_fen since parse_en_passant_target accepts '-'.
              */
             s += ' ';
             bool ep_shown = false;
@@ -2182,15 +2181,16 @@ namespace chess
                 const int ep_file = square_file(pos.en_passant_square);
                 const int ep_rank = square_rank(pos.en_passant_square);
                 const int capture_rank = (ep_rank == 5) ? 4 : (ep_rank == 2) ? 3 : -1;
-                if (capture_rank >= 0)
+                const Color capturer = (ep_rank == 5) ? Color::WHITE : Color::BLACK;
+                if (capture_rank >= 0 && capturer == pos.turn)
                 {
-                    const Color capturer = (ep_rank == 5) ? Color::WHITE : Color::BLACK;
                     const Bitboard own_pawns = pos.pawns & pos.occupied_co(capturer);
                     for (int df = -1; df <= 1; df += 2)
                     {
                         const int f = ep_file + df;
                         if (f < 0 || f > 7) continue;
-                        if (own_pawns & BB_SQUARES[capture_rank * 8 + f])
+                        const auto from_sq = Square(capture_rank * 8 + f);
+                        if ((own_pawns & BB_SQUARES[from_sq]) && pos.is_legal(BaseMove(from_sq, pos.en_passant_square)))
                         {
                             ep_shown = true;
                             break;

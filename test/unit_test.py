@@ -448,11 +448,13 @@ def test_epd_native_castling_combinations():
 
 
 def test_epd_native_en_passant_targets():
-    # all these have a capturing pawn available -- ep square is pseudo-legal
+    # all these have a legal en passant capture
     fens = [
         '4k3/8/8/8/3pP3/8/8/4K3 b - e3',
         '4k3/8/8/3pP3/8/8/8/4K3 w - d6',
         'rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6',
+        # capturing pawn pinned, but the capture stays on the pin ray
+        '1b2k3/8/8/3pP3/8/6K1/8/8 w - d6',
     ]
     for fen in fens:
         _assert_epd_match(chess.Board(fen=fen), fen)
@@ -466,6 +468,10 @@ def test_epd_native_en_passant_suppression():
         'rnbqkbnr/pppp1ppp/8/4p3/3P4/8/PPP1PPPP/RNBQKBNR w KQkq e6',
         # no pawn at all on rank 4 to capture ep on rank 3
         '4k3/8/8/8/4P3/8/8/4K3 b - e3',
+        # capturing pawn pinned along the rank (both pawns leave it)
+        '4k3/8/8/r2pP2K/8/8/8/8 w - d6',
+        # capturing pawn pinned along a diagonal
+        '4k2q/8/8/3pP3/8/2K5/8/8 w - d6',
     ]
     for fen in fens_with_impossible_ep:
         board = chess.Board(fen=fen)

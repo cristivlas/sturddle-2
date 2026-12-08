@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Extract the positions of PGN games into an EPD book, to replay games from every ply.
 import argparse
+import io
 import multiprocessing
 import os
 import signal
@@ -14,24 +15,61 @@ from pathlib import Path
 import chess.pgn
 from tqdm import tqdm
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+import chess_engine as engine
+
+CHUNK_SIZE = 4 << 20  # bytes of PGN per worker task
+
+
+def full_fen(state, board):
+    return f"{engine.epd_native(state)} {board.halfmove_clock} {board.fullmove_number}"
+
 
 def positions(game, step):
     board = game.board()
+    state = engine.BoardState(board)
     ply = 0
     for node in game.mainline():
         if not node.comment.startswith("book"):
             if ply % step == 0:
-                yield board.fen()
+                yield full_fen(state, board)
             ply += 1
+        if not node.move:
+            return  # positions after a null move are not from real play
         board.push(node.move)
+        state.apply(node.move)
     if ply % step == 0 and not board.is_game_over():
-        yield board.fen()
+        yield full_fen(state, board)
 
 
-def read_file(step, path):
+def game_offset(f, pos):
+    """Offset of the first game that starts after pos (or EOF)."""
+    f.seek(pos)
+    f.readline()  # skip the partial line
+    while True:
+        offset = f.tell()
+        line = f.readline()
+        if not line or line.startswith(b"[Event "):
+            return offset
+
+
+def split_pgn(path):
+    """Split a PGN file into (path, start, end) chunks of whole games."""
+    size = path.stat().st_size
+    with open(path, "rb") as f:
+        offsets = sorted({0, size} | {game_offset(f, pos) for pos in range(CHUNK_SIZE, size, CHUNK_SIZE)})
+    return [(path, start, end) for start, end in zip(offsets, offsets[1:])]
+
+
+def read_file(step, chunk):
+    path, start, end = chunk
+    with open(path, "rb") as f:
+        f.seek(start)
+        text = f.read(end - start).decode(errors="replace")
     fens = []
     bad_games = 0
-    with open(path, errors="replace") as f:
+    with io.StringIO(text, newline=None) as f:
         while (game := chess.pgn.read_game(f)) is not None:
             if game.errors:
                 bad_games += 1
@@ -90,9 +128,10 @@ def main():
     tmp = f"{args.output}.tmp"  # a failed run must not leave a partial book
     pool = ProcessPoolExecutor(initializer=init_worker)
     try:
+        chunks = [chunk for path in pgns for chunk in split_pgn(path)]
         with open(tmp, "w") as out:
-            results = pool.map(partial(read_file, args.step), pgns)
-            with tqdm(results, total=len(pgns), unit="file", dynamic_ncols=True) as progress:
+            results = pool.map(partial(read_file, args.step), chunks)
+            with tqdm(results, total=len(chunks), unit="chunk", dynamic_ncols=True) as progress:
                 for fens, bad in progress:
                     total += len(fens)
                     bad_games += bad
@@ -108,7 +147,7 @@ def main():
         sys.exit(f"{parser.prog}: error: {e}")
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
-        for worker in multiprocessing.active_children():  # don't wait for files in progress
+        for worker in multiprocessing.active_children():  # don't wait for chunks in progress
             worker.terminate()
         Path(tmp).unlink(missing_ok=True)
 
