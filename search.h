@@ -405,6 +405,7 @@ namespace search
         template<typename C> int lookup_cont_history_rows(const C&, ContinuationRow* rows[]);
         template<typename C> float cont_history_score(const C&, const BaseMove&) const;
         template<typename C> void cont_history_update(const C&, const BaseMove&, std::span<const BaseMove> quiets);
+        template<typename C> void cont_history_fail_low(const C&);
 
     #if CORRECTION_HISTORY
         score_t eval_correction(const State& state) const
@@ -682,6 +683,40 @@ namespace search
 
         for (const auto& quiet : quiets)
             cont_history_adjust(ctxt, quiet, -bonus);
+    }
+
+
+    /*
+     * ctxt._score <= alpha -> ctxt (STM) is refuted -> ctxt._move is strong, parent._move is refuted.
+     * The parent's cutoff update already credits ctxt._move; add more only on surprise, i.e.
+     * ctxt._move searched late, or ctxt._score well below static eval.
+     */
+    template<typename C>
+    INLINE void TranspositionTable::cont_history_fail_low(const C& ctxt)
+    {
+        if (ctxt.is_root()
+            || !ctxt._move
+            || ctxt._excluded
+            || ctxt._is_null_verify
+            || ctxt.is_capture()
+            || ctxt.is_promotion()
+            || ctxt.is_check()
+            || ctxt.depth() < HISTORY_MIN_DEPTH)
+            return;
+
+        ASSERT(ctxt._parent);
+        auto& parent = *ctxt._parent;
+        const auto eval = ctxt.static_eval();
+
+        const bool late = parent.next_move_index() > CONT_HISTORY_FAIL_LOW_MOVES;
+        const bool below_eval = is_valid(eval) && ctxt._score + CONT_HISTORY_FAIL_LOW_MARGIN <= eval;
+        const int scale = CONT_HISTORY_FAIL_LOW_LATE * late + CONT_HISTORY_FAIL_LOW_EVAL * below_eval;
+
+        if (scale == 0)
+            return;
+
+        const int bonus = std::min<int>(CONT_HISTORY_BONUS * ctxt.depth(), CONT_HISTORY_BONUS_MAX) * scale / 100;
+        cont_history_adjust(parent, ctxt._move, bonus);
     }
 
 

@@ -1089,6 +1089,9 @@ score_t search::negamax(Context& ctxt, TranspositionTable& table)
 
         if (move_count > 0)
             table.update_correction(ctxt, entry_alpha);
+
+        if (CONTINUATION_HISTORY && move_count > 0 && ctxt._score <= entry_alpha)
+            table.cont_history_fail_low(ctxt);
     }
 
     /*
