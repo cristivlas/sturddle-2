@@ -54,7 +54,7 @@ def banner(text):
 
 # returns the PGO status printed by make-native.py, if any
 def make(out_dir, *args):
-    cmd = [sys.executable, '-u', str(MAKE_NATIVE), *args, '--no-digest', '--out-dir', str(out_dir)]
+    cmd = [sys.executable, '-u', str(MAKE_NATIVE), *args, '--no-digest', '--strip', '--out-dir', str(out_dir)]
     status = None
     with subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
         # newline='' keeps the \r of the profiling progress

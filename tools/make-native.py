@@ -358,7 +358,7 @@ class WindowsBuild(Build):
 
 
 class LinuxBuild(Build):
-    def __init__(self, out_dir, name, arch, sources, define_args):
+    def __init__(self, out_dir, name, arch, sources, define_args, strip=False):
         cxx = os.environ.get('CXX')
         if not cxx:
             sys.exit('ERROR: set CXX (e.g. CXX=clang++-20) before invoking this script.')
@@ -393,6 +393,8 @@ class LinuxBuild(Build):
             '-D_FORTIFY_SOURCE=0',
         ]
         self.link_flags = ['-lpthread']
+        if strip:
+            self.link_flags.append('-s')
         if is_clang:
             cxxflags += [
                 '-Wno-macro-redefined',
@@ -707,6 +709,7 @@ def main():
     parser.add_argument('--launcher', action='store_true', help='Build the launcher instead of the engine.')
     parser.add_argument('--out-dir', type=Path, default=OUT_DIR, help='Output directory (default: dist/native).')
     parser.add_argument('--no-digest', action='store_true', help='Skip writing the -sha256.txt digest.')
+    parser.add_argument('--strip', action='store_true', help='Strip symbols (Linux only, Windows executables have none).')
     parser.add_argument('--pgo', action='store_true', help='Profile-guided optimization (clang-cl, clang++ and g++ only).')
     parser.add_argument('--pgo-dir', type=Path, default=PGO_DIR, help='Profile directory (default: pgo).')
     parser.add_argument('--pgo-positions', type=int, default=100, help='Positions to profile (default: 100).')
@@ -725,7 +728,7 @@ def main():
     if sys.platform.startswith('win'):
         build = WindowsBuild
     elif sys.platform.startswith('linux'):
-        build = LinuxBuild
+        build = functools.partial(LinuxBuild, strip=args.strip)
     else:
         sys.exit(f'Unsupported platform: {sys.platform}')
 
