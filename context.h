@@ -546,7 +546,13 @@ namespace search
         static MovesList& moves(int tid, int ply);
         static StatePool& states(int tid, int ply);
 
-        static void set_syzygy_path(const std::string& path) { _syzygy_path = path; tb_init(); }
+        static void set_syzygy_path(const std::string& path)
+        {
+            if (path == _syzygy_path && _tb_initialized)
+                return;
+            _syzygy_path = path;
+            tb_init();
+        }
         static const std::string& syzygy_path() { return _syzygy_path; }
 
         static int tb_cardinality() { return _tb_cardinality; }
