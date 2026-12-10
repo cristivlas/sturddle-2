@@ -164,7 +164,7 @@ ENGINE_NAME=${ENGINE##*/}
 ENGINE_OPTS=()
 ENGINE_LOG="-l /dev/null"
 [[ -n $LOG_DIR ]] && ENGINE_LOG="-s -l '$LOG_DIR/sturddle.log'"
-[[ $ENGINE_NAME == *sturddle* ]] && ENGINE_OPTS=(args="$ENGINE_LOG" option.OwnBook=false)
+[[ $ENGINE_NAME == *sturddle* ]] && ENGINE_OPTS=(args="$ENGINE_LOG" option.OwnBook=true option.BestBookMove=false)
 
 ADJUDICATE_OPTS=()
 (( ADJUDICATE )) && ADJUDICATE_OPTS=(-resign movecount=10 score=700 twosided=true -draw movenumber=40 movecount=8 score=10 -tb "$TB" -tbadjudicate BOTH)
