@@ -35,6 +35,8 @@
 #endif
 
 #if __linux__
+#include <fstream>
+#include <limits>
 #include <sys/sysinfo.h>
 #elif __APPLE__
 #include <mach/mach.h>
@@ -56,9 +58,19 @@ static size_t mem_avail()
         return 1024 * ONE_MEGABYTE;
 #else
 #if __linux__
+    std::ifstream meminfo("/proc/meminfo");
+    std::string key;
+    size_t kb = 0;
+    while (meminfo >> key >> kb)
+    {
+        if (key == "MemAvailable:")
+            return kb * 1024;
+        meminfo.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+    }
+
     struct sysinfo info = {};
     if (sysinfo(&info) == 0)
-        return info.freeram;
+        return size_t(info.freeram) * info.mem_unit;
 
 #elif __APPLE__
     vm_size_t page_size = 0;
