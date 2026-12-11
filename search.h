@@ -53,22 +53,6 @@ namespace search
     class TranspositionTable;
 
     /*
-     * Gravity-style decay: when `second` reaches HIST_MAX, halve both
-     * halves of the pair on the next update so the ratio is preserved
-     * while fresh data has room to influence the counter.
-     */
-    INLINE void saturate_history_update(std::pair<int, int>& c, int delta_first)
-    {
-        if (c.second >= HIST_MAX)
-        {
-            c.first  /= 2;
-            c.second /= 2;
-        }
-        c.first += delta_first;
-        ++c.second;
-    }
-
-    /*
      * Search algorithms
      */
     score_t negamax(Context&, TranspositionTable&);
@@ -463,6 +447,19 @@ namespace search
 
         /* blend scores */
         return score + (counters.second < 1 ? 0 : (double(HISTORY_SCORE_MUL) * counters.first) / counters.second);
+    }
+
+
+    /* Gravity-style decay: halve both counts at HIST_MAX, preserving the ratio. */
+    INLINE void saturate_history_update(std::pair<int, int>& c, int delta_first)
+    {
+        if (c.second >= HIST_MAX)
+        {
+            c.first  /= 2;
+            c.second /= 2;
+        }
+        c.first += delta_first;
+        ++c.second;
     }
 
 
