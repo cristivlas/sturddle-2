@@ -1,34 +1,26 @@
 #!/usr/bin/env python3
 #
-# Learn piece-square tables from a trained net.
+# Distill piece values and piece-square tables from a trained net.
 #
-# The engine values a piece as its nominal worth plus a bonus for its square. We want both to make that
-# simple sum agree with the net as often as possible, so we ask the net about lots of real positions and
-# solve by least squares. The net only sees the sum: we call a piece's worth its average over the squares
-# it stands on, and the bonuses are what's left. Worth goes into chess.h, bonuses into tables.h. With piece
-# grading on, worth also depends on how many pawns are left, while the bonuses stay the same.
+# Model: piece value + square bonus, least-squares fit against net evals of sampled positions.
+# Piece value = average over the squares the piece stands on, square bonuses are the rest.
+# Values go into chess.h, bonuses into tables.h. With piece grading, values also depend on
+# the number of pawns left (the bonuses do not).
 #
-# One table has to cover the whole game, so it can't be right everywhere. We let positions with roughly
-# even material decide where pieces belong, since that's where the bonuses actually swing decisions; how
-# much a piece is worth overall is still taken from every position.
+# Square bonuses are fitted on positions with roughly even material, piece values on all positions.
 #
-# Kings need a different approach. A king usually walks up the board because its side is already winning,
-# so a plain fit would reward the walk for the win. Instead we take a position, try the king on every
-# square it could legally stand on, and see what the net thinks of each. Comparing squares within the same
-# position keeps the rest of the board out of it. A few tweaks on top:
-#   - a handful of squares are outright blunders (the king walks into mate); we clip those so the typical
-#     cost of a square wins out;
-#   - far-advanced squares are only legal in thin positions, where an active king is fine; we let each
-#     value change with the number of pieces and read it off at a typical count;
-#   - the net sees the queenside as a mirror of the kingside, but most games castle short, so each square
-#     is averaged with its mirror to give long castling a fair shake;
-#   - both kings use the same table, so only differences matter; we shift it so the usual squares are 0.
+# Kings: a plain fit rewards king walks (the side walking up is usually winning already). Instead,
+# relocate the king to every legal square in the same position and compare net evals. Also:
+#   - clip outliers (king walks into mate);
+#   - far-advanced squares are legal only in thin positions: fit against piece count, read off at
+#     a typical count;
+#   - average each square with its mirror (the net mirrors files, but most games castle short);
+#   - same table for both kings, shifted so the usual squares are 0.
 #
-# The queen has the same problem as the king: a queen on g6 mostly shows up when its side is already
-# attacking. So we relocate it too, to every empty square where it can't be taken and gives no check, and
-# mirror its table across the d/e line like the king's. Its level still comes from the plain fit.
+# Queens: same problem (e.g. Qg6 mostly shows up in attacks already winning). Relocate to empty squares
+# where the queen can't be captured and gives no check, mirror like the king. Level from the plain fit.
 #
-# Moving pieces around is expensive, so this part stops as soon as the tables are pinned down well enough.
+# Relocation is expensive: --early-stop ends sampling once all tables reach TABLE_PRECISION.
 #
 import argparse
 import functools
