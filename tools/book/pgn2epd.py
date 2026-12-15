@@ -2,8 +2,10 @@
 # Extract the positions of PGN games into an EPD book, to replay games from every ply.
 import argparse
 import io
+import math
 import multiprocessing
 import os
+import re
 import signal
 import sys
 from collections import Counter
@@ -12,6 +14,7 @@ from concurrent.futures.process import BrokenProcessPool
 from functools import partial
 from pathlib import Path
 
+import chess.engine
 import chess.pgn
 from tqdm import tqdm
 
@@ -20,6 +23,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import chess_engine as engine
 
 CHUNK_SIZE = 4 << 20  # bytes of PGN per worker task
+
+CHANCES_SLOPE = 0.00368208  # winning chances: 2 / (1 + exp(-slope * cp)) - 1
+CHANCES_CAP_CP = 1000
+MATE_BLUNDER_CP = 700  # mate given up for less, or walked into from more than minus this
+MATE_SCORE_CP = 100_000
+CONFIRM_EVALS = 3  # own evals after the move that can confirm a drop
+
+EVAL_TOKEN = r"(?:[+-]?M\d+|[+-]\d+(?:\.\d+)?|\d+\.\d+)"
+# "<eval>/<depth> <time>", mover POV
+CUTECHESS_EVAL_RE = re.compile(
+    rf"(?P<eval>{EVAL_TOKEN})/(?P<depth>\d+)(?:\s+\d+(?:\.\d+)?\s*(?:ms|s)?)?\s*\}}?\s*$"
+)
+# "<eval> d=<depth> <time>", white POV
+D_KEY_EVAL_RE = re.compile(
+    rf"(?<![^\s])(?P<eval>{EVAL_TOKEN})\s+d=(?P<depth>\d+)(?:\s+\d+(?:\.\d+)?\s*(?:ms|s))?\s*\}}?\s*$"
+)
 
 
 def full_fen(state, board):
@@ -43,6 +62,84 @@ def positions(game, step):
         yield full_fen(state, board)
 
 
+def parse_eval(comment, mover):
+    """Score from a move comment; None if missing or at depth <= 1."""
+    comment = comment.split(",", 1)[0]  # the score comes first
+    if m := CUTECHESS_EVAL_RE.search(comment):
+        pov = mover
+    elif m := D_KEY_EVAL_RE.search(comment):
+        pov = chess.WHITE
+    else:
+        return None
+    token = m["eval"]
+    if int(m["depth"]) <= 1:
+        return None
+    if "M" in token:
+        if not (mate := int(token.replace("M", ""))):
+            return None
+        score = chess.engine.Mate(mate)
+    else:
+        score = chess.engine.Cp(round(float(token) * (100 if "." in token else 1)))
+    return chess.engine.PovScore(score, pov)
+
+
+def cp(score, mover, mate_score=MATE_SCORE_CP):
+    return score.pov(mover).score(mate_score=mate_score)
+
+
+def winning_chances(score, mover):
+    x = max(-CHANCES_CAP_CP, min(CHANCES_CAP_CP, cp(score, mover, CHANCES_CAP_CP)))
+    return 2 / (1 + math.exp(-CHANCES_SLOPE * x)) - 1
+
+
+def mate_sign(score, mover):
+    pov = score.pov(mover)
+    if not pov.is_mate():
+        return 0
+    return 1 if pov > chess.engine.Cp(0) else -1
+
+
+def is_blunder(before, after, mover, drop):
+    had, has = mate_sign(before, mover), mate_sign(after, mover)
+    if had > 0 and has <= 0:
+        return cp(after, mover) < MATE_BLUNDER_CP
+    if has < 0 and had >= 0:
+        return cp(before, mover) > -MATE_BLUNDER_CP
+    return winning_chances(before, mover) - winning_chances(after, mover) > drop
+
+
+def blunder_positions(game, drop, max_deficit):
+    """Positions one ply before, at and after each blunder."""
+    board = game.board()
+    state = engine.BoardState(board)
+    fens, movers, forced, scores, repeats = [], [], [], [], []
+    for node in game.mainline():
+        if not node.move:
+            break
+        fens.append(full_fen(state, board))
+        movers.append(board.turn)
+        forced.append(board.legal_moves.count() == 1)
+        scores.append(None if forced[-1] or node.comment.startswith("book") else parse_eval(node.comment, board.turn))
+        board.push(node.move)
+        state.apply(node.move)
+        repeats.append(board.is_repetition(2))
+
+    for k in range(1, len(scores) - 1):
+        mover, before, after, own = movers[k], scores[k - 1], scores[k + 1], scores[k]
+        if forced[k + 1] and k + 3 < len(scores):
+            after = scores[k + 3]
+        if repeats[k] or repeats[k + 1] or before is None or after is None or own is None:
+            continue
+        if cp(before, mover) < -max_deficit:
+            continue
+        if not is_blunder(before, after, mover, drop):
+            continue
+        # walking into mate needs no confirmation
+        own_later = [s for s in scores[k + 2 : k + 2 + 2 * CONFIRM_EVALS : 2] if s is not None]
+        if mate_sign(after, mover) < 0 or any(is_blunder(own, s, mover, drop) for s in own_later):
+            yield from fens[k - 1 : k + 2]
+
+
 def game_offset(f, pos):
     """Offset of the first game that starts after pos (or EOF)."""
     f.seek(pos)
@@ -62,7 +159,7 @@ def split_pgn(path):
     return [(path, start, end) for start, end in zip(offsets, offsets[1:])]
 
 
-def read_file(step, chunk):
+def read_file(extract, chunk):
     path, start, end = chunk
     with open(path, "rb") as f:
         f.seek(start)
@@ -74,7 +171,7 @@ def read_file(step, chunk):
             if game.errors:
                 bad_games += 1
             else:
-                fens.extend(positions(game, step))
+                fens.extend(extract(game))
     return fens, bad_games
 
 
@@ -101,13 +198,24 @@ def main():
         "paths", nargs="+", help="PGN files, or folders to walk (symlinked subfolders are not followed)"
     )
     parser.add_argument("-o", "--output", required=True, help="EPD output file")
-    parser.add_argument("-s", "--step", type=int, default=1, help="keep every Nth ply of each game (default: 1)")
+    parser.add_argument("-s", "--step", type=int, help="keep every Nth ply of each game (default: 1)")
+    parser.add_argument("-b", "--blunders", action="store_true", help="keep only the positions around blunders")
+    parser.add_argument("--drop", type=float, default=0.3, help="blunder drop in winning chances (default: 0.3)")
+    parser.add_argument("--max-deficit", type=int, default=300, help="skip moves made from below -N cp (default: 300)")
     args = parser.parse_args()
 
     signal.signal(signal.SIGTERM, interrupt)
 
+    if args.step is None:
+        args.step = 1
+    elif args.blunders:
+        parser.error("--blunders cannot be combined with --step")
     if args.step < 1:
         parser.error("step must be >= 1")
+    if args.blunders:
+        extract = partial(blunder_positions, drop=args.drop, max_deficit=args.max_deficit)
+    else:
+        extract = partial(positions, step=args.step)
 
     missing = [path for path in args.paths if not Path(path).exists()]
     if missing:
@@ -130,7 +238,7 @@ def main():
     try:
         chunks = [chunk for path in pgns for chunk in split_pgn(path)]
         with open(tmp, "w") as out:
-            results = pool.map(partial(read_file, args.step), chunks)
+            results = pool.map(partial(read_file, extract), chunks)
             with tqdm(results, total=len(chunks), unit="chunk", dynamic_ncols=True) as progress:
                 for fens, bad in progress:
                     total += len(fens)

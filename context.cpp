@@ -136,6 +136,13 @@ std::map<std::string, Param> _get_param_info()
 }
 
 
+void _enable_dev_params()
+{
+    Config::_namespace.emplace("ExtDepth", Config::Param{ &EXT_DEPTH, 1, PLY_MAX, "Settings", false });
+    Config::_namespace.emplace("ExtPlies", Config::Param{ &EXT_PLIES, 0, PLY_MAX, "Settings", false });
+}
+
+
 void _set_param(const std::string& name, int value, bool echo)
 {
     if (name == "Hash")

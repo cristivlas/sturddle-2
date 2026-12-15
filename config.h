@@ -305,6 +305,10 @@ GROUP(Settings)
 #endif
 DECLARE_ALIAS(  MULTIPV,  MultiPV,                    1,    1,     256)
 
+/* min "go depth" of the first EXT_PLIES plies; UCI options in dev mode only */
+inline Val EXT_DEPTH = 35;
+inline Val EXT_PLIES = 0;
+
 DECLARE_CONST(  ASPIRATION_WINDOW,                    1,    0,       1)
 DECLARE_CONST(  DEBUG_CAPTURES,                       0,    0,       1)
 #if EVAL_FUZZ_ENABLED
