@@ -443,7 +443,6 @@ public:
         search::Context::_on_iter = on_iteration;
         search::Context::_on_move = on_move;
 
-        refresh_options();
         if (_ponder)
             ensure_background_thread();
 
@@ -451,8 +450,10 @@ public:
         {
             _options.emplace("algorithm", std::make_unique<OptionAlgo>(_algorithm));
             _options.emplace("debug", std::make_unique<OptionDebug>("Debug", _debug));
+            _enable_dev_params();
             _options.emplace("weightsfile", std::make_unique<OptionWeights>());
         }
+        refresh_options();
         _options.emplace("bestbookmove", std::make_unique<OptionBool>("BestBookMove", _best_book_move));
         _options.emplace("ownbook", std::make_unique<OptionBool>("OwnBook", _use_opening_book));
         _options.emplace("ponder", std::make_unique<OptionBool>("Ponder", _ponder));
@@ -991,6 +992,8 @@ void UCI::go(const Arguments &args)
         if (a == "depth")
         {
             _depth = to_int(next(args, i));
+            if (_ply_count < EXT_PLIES)
+                _depth = std::max(_depth, EXT_DEPTH);
             do_analysis = true;
         }
         else if (a == "movetime")

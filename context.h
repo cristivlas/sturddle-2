@@ -54,6 +54,7 @@ struct Param {
 
 extern std::map<std::string, Param> _get_param_info();
 extern void _set_param(const std::string&, int value, bool echo=false);
+extern void _enable_dev_params();
 extern std::map<std::string, int> _get_params();
 
 

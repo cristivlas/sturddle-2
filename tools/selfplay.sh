@@ -18,6 +18,8 @@ DEPTH=${DEPTH:-16}
 PLIES=${PLIES:-2}
 OUTDIR=${OUTDIR:-$ROOT/train-data}
 LOG_DIR=${LOG_DIR:-}
+EXT_PLIES=${EXT_PLIES:-0}
+EXT_DEPTH=${EXT_DEPTH:-35}
 GAMES_DEFAULT=1000000
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -26,7 +28,7 @@ usage() {
     cat <<USAGE
 Usage: ${0##*/} [options] [games]
 
-  [games]           number of games (default: $GAMES_DEFAULT)
+  [games]           number of games (default: $GAMES_DEFAULT; with --ext-plies, the book's line count)
 
 Options:
   -N, --node <n>    pin CPU and memory to NUMA node <n> via numactl.
@@ -40,8 +42,11 @@ Options:
                     book format: epd or pgn. Default: inferred from the book's
                     extension.
   -p, --plies <n>   plies to take from each PGN opening (default: $PLIES)
+  -d, --depth <n>   search depth (default: $DEPTH)
   -a, --adjudicate  end games early by resignation, draw and tablebase
                     adjudication. Default: off, to keep more endgame positions.
+  --ext-plies <n>   search the first <n> plies at --ext-depth (Sturddle, EPD book only; default: 0)
+  --ext-depth <n>   depth of the ext plies (default: $EXT_DEPTH)
   -l, --log-dir <dir>
                     keep Sturddle engine logs in <dir>, created if missing.
                     Default: no engine logs.
@@ -49,7 +54,7 @@ Options:
   -h, --help        this text
 
 Env overrides:
-  FASTCHESS ENGINE TB BOOK BOOK_FORMAT PLIES HASH THREADS DEPTH CONCURRENCY OUTDIR LOG_DIR SEED
+  FASTCHESS ENGINE TB BOOK BOOK_FORMAT PLIES HASH THREADS DEPTH EXT_PLIES EXT_DEPTH CONCURRENCY OUTDIR LOG_DIR SEED
 
 Examples:
   ${0##*/}                       # unpinned, 1M games, all CPUs
@@ -58,6 +63,7 @@ Examples:
   ${0##*/} -b books/8moves.pgn -p 16
   ${0##*/} -j 8 --dry-run
   ${0##*/} --adjudicate
+  ${0##*/} -b blunders.epd --ext-plies 1
 USAGE
 }
 
@@ -80,6 +86,12 @@ while (( $# )); do
         --format=*)        BOOK_FORMAT=${1#*=} ;;
         -p|--plies)        [[ ${2:-} ]] || die "--plies needs a value"; PLIES=$2; shift ;;
         --plies=*)         PLIES=${1#*=} ;;
+        -d|--depth)        [[ ${2:-} ]] || die "--depth needs a value"; DEPTH=$2; shift ;;
+        --depth=*)         DEPTH=${1#*=} ;;
+        --ext-plies)       [[ ${2:-} ]] || die "--ext-plies needs a value"; EXT_PLIES=$2; shift ;;
+        --ext-plies=*)     EXT_PLIES=${1#*=} ;;
+        --ext-depth)       [[ ${2:-} ]] || die "--ext-depth needs a value"; EXT_DEPTH=$2; shift ;;
+        --ext-depth=*)     EXT_DEPTH=${1#*=} ;;
         -l|--log-dir)      [[ ${2:-} ]] || die "--log-dir needs a value"; LOG_DIR=$2; shift ;;
         --log-dir=*)       LOG_DIR=${1#*=} ;;
         --)                shift; POSITIONAL+=("$@"); break ;;
@@ -91,14 +103,16 @@ done
 set -- "${POSITIONAL[@]+"${POSITIONAL[@]}"}"
 
 (( $# <= 1 )) || die "too many arguments (try --help)"
-GAMES=${1:-$GAMES_DEFAULT}
-[[ $GAMES =~ ^[0-9]+$ ]] || die "games must be an integer, got '$GAMES'"
+GAMES=${1:-}
+[[ -z $GAMES || $GAMES =~ ^[0-9]+$ ]] || die "games must be an integer, got '$GAMES'"
 
 [[ $PLIES =~ ^[0-9]+$ ]] || die "plies must be an integer, got '$PLIES'"
 (( PLIES >= 1 )) || die "plies must be >= 1"
 
 [[ $HASH =~ ^[1-9][0-9]*$ ]] || die "hash must be a positive integer, got '$HASH'"
 [[ $DEPTH =~ ^[1-9][0-9]*$ ]] || die "depth must be a positive integer, got '$DEPTH'"
+[[ $EXT_PLIES =~ ^[0-9]+$ ]] || die "ext plies must be an integer, got '$EXT_PLIES'"
+[[ $EXT_DEPTH =~ ^[1-9][0-9]*$ ]] || die "ext depth must be a positive integer, got '$EXT_DEPTH'"
 
 USE_NUMA=0
 [[ -n $NODE ]] && USE_NUMA=1
@@ -121,6 +135,24 @@ esac
 [[ -x $ENGINE    ]] || die "engine not executable at $ENGINE"
 [[ -d $TB        ]] || die "tablebase dir not found at $TB"
 compgen -G "$TB/*.rtbw" >/dev/null || die "no .rtbw files in $TB"
+
+ENGINE_NAME=${ENGINE##*/}
+DEV_MODE=
+EXT_OPTS=()
+if (( EXT_PLIES )); then
+    # plies are counted from the FEN; PGN books send startpos
+    [[ $BOOK_FORMAT == epd ]] || die "--ext-plies needs an EPD book"
+    [[ $ENGINE_NAME == *sturddle* ]] || die "--ext-plies needs a Sturddle engine"
+    # fastchess ignores unknown or out of range options
+    EXT_MAX=$("$ENGINE" --dev-mode -l /dev/null <<< uci | awk '$3 == "ExtPlies" {print $NF}')
+    [[ -n $EXT_MAX ]] || die "$ENGINE_NAME has no ExtPlies option"
+    (( EXT_PLIES <= EXT_MAX && EXT_DEPTH <= EXT_MAX )) || die "--ext-plies and --ext-depth must be <= $EXT_MAX"
+    # fastchess wraps around the book, replaying identical games
+    [[ -n $GAMES ]] || GAMES=$(grep -c . "$BOOK") || die "no positions in $BOOK"
+    DEV_MODE="--dev-mode "
+    EXT_OPTS=(option.ExtPlies="$EXT_PLIES" option.ExtDepth="$EXT_DEPTH")
+fi
+GAMES=${GAMES:-$GAMES_DEFAULT}
 
 if (( USE_NUMA )); then
     [[ $NODE =~ ^[0-9]+$ ]] || die "NUMA node must be an integer, got '$NODE'"
@@ -160,11 +192,10 @@ PGN="$OUTDIR/train-data-$GUID.pgn"
 LOG="$OUTDIR/train-data-$GUID.log"
 CONFIG="$OUTDIR/train-data-$GUID.json"
 
-ENGINE_NAME=${ENGINE##*/}
 ENGINE_OPTS=()
 ENGINE_LOG="-l /dev/null"
 [[ -n $LOG_DIR ]] && ENGINE_LOG="-s -l '$LOG_DIR/sturddle.log'"
-[[ $ENGINE_NAME == *sturddle* ]] && ENGINE_OPTS=(args="$ENGINE_LOG" option.OwnBook=true option.BestBookMove=false)
+[[ $ENGINE_NAME == *sturddle* ]] && ENGINE_OPTS=(args="$DEV_MODE$ENGINE_LOG" option.OwnBook=true option.BestBookMove=false "${EXT_OPTS[@]+"${EXT_OPTS[@]}"}")
 
 ADJUDICATE_OPTS=()
 (( ADJUDICATE )) && ADJUDICATE_OPTS=(-resign movecount=10 score=700 twosided=true -draw movenumber=40 movecount=8 score=10 -tb "$TB" -tbadjudicate BOTH)
@@ -189,6 +220,7 @@ CMD+=("$FASTCHESS"
 
 echo "$WHERE ($MAX_CPU cpus) | concurrency $CONCURRENCY x $THREADS thread(s) | $GAMES games | seed $SEED"
 echo "book ${BOOK##*/} ($BOOK_FORMAT, $PLIES plies)"
+(( EXT_PLIES )) && echo "ext: first $EXT_PLIES plies at depth $EXT_DEPTH"
 echo "-> $PGN"
 
 if (( DRY_RUN )); then
