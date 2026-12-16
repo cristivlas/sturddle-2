@@ -11,7 +11,7 @@ ROOT=$(dirname "$(dirname "$(realpath "$0")")")
 FASTCHESS=${FASTCHESS:-$HOME/Projects/fastchess/fastchess}
 ENGINE=${ENGINE:-$ROOT/dist/sturddle-2.8.0-Linux-x86_64}
 TB=${TB:-$HOME/Projects/syzygy/3-4-5}
-BOOK=${BOOK:-$ROOT/tuneup/books/megabook.epd}
+BOOK=${BOOK:-}
 HASH=${HASH:-256}
 THREADS=${THREADS:-1}
 DEPTH=${DEPTH:-16}
@@ -28,41 +28,34 @@ usage() {
     cat <<USAGE
 Usage: ${0##*/} [options] [games]
 
-  [games]           number of games (default: $GAMES_DEFAULT; with --ext-plies, the book's line count)
+  [games]                number of games (default: $GAMES_DEFAULT; with --ext-plies, the book's line count)
 
 Options:
-  -N, --node <n>    pin CPU and memory to NUMA node <n> via numactl.
-                    Omit to run unpinned on the whole machine.
-  -j, --concurrency <n>
-                    concurrent games. Default: CPUs on the node when --node is
-                    given, else all CPUs available to this process, divided by
-                    THREADS. More than that is an error.
-  -b, --book <path> opening book (default: $BOOK)
-  -f, --format <fmt>
-                    book format: epd or pgn. Default: inferred from the book's
-                    extension.
-  -p, --plies <n>   plies to take from each PGN opening (default: $PLIES)
-  -d, --depth <n>   search depth (default: $DEPTH)
-  -a, --adjudicate  end games early by resignation, draw and tablebase
-                    adjudication. Default: off, to keep more endgame positions.
-  --ext-plies <n>   search the first <n> plies at --ext-depth (Sturddle, EPD book only; default: 0)
-  --ext-depth <n>   depth of the ext plies (default: $EXT_DEPTH)
-  -l, --log-dir <dir>
-                    keep Sturddle engine logs in <dir>, created if missing.
-                    Default: no engine logs.
-  -n, --dry-run     print the command line and exit; no run, no files written
-  -h, --help        this text
+  -N, --node <n>         pin CPU and memory to NUMA node <n> via numactl. Omit to run unpinned on the whole machine.
+  -j, --concurrency <n>  concurrent games. Default: CPUs on the node when --node is given, else all CPUs available to
+                         this process, divided by THREADS. More than that is an error.
+  -b, --book <path>      opening book (required)
+  -f, --format <fmt>     book format: epd or pgn. Default: inferred from the book's extension.
+  -p, --plies <n>        plies to take from each PGN opening (default: $PLIES)
+  -d, --depth <n>        search depth (default: $DEPTH)
+  -a, --adjudicate       end games early by resignation, draw and tablebase adjudication.
+                         Default: off, to keep more endgame positions.
+  --ext-plies <n>        search the first <n> plies at --ext-depth (Sturddle, EPD book only; default: 0)
+  --ext-depth <n>        depth of the ext plies (default: $EXT_DEPTH)
+  -l, --log-dir <dir>    keep Sturddle engine logs in <dir>, created if missing. Default: no engine logs.
+  -n, --dry-run          print the command line and exit; no run, no files written
+  -h, --help             this text
 
 Env overrides:
   FASTCHESS ENGINE TB BOOK BOOK_FORMAT PLIES HASH THREADS DEPTH EXT_PLIES EXT_DEPTH CONCURRENCY OUTDIR LOG_DIR SEED
 
 Examples:
-  ${0##*/}                       # unpinned, 1M games, all CPUs
-  ${0##*/} --node 0              # pinned to node 0
-  ${0##*/} --node 1 250000
+  ${0##*/} -b book.epd                       # unpinned, 1M games, all CPUs
+  ${0##*/} -b book.epd --node 0              # pinned to node 0
+  ${0##*/} -b book.epd --node 1 250000
   ${0##*/} -b books/8moves.pgn -p 16
-  ${0##*/} -j 8 --dry-run
-  ${0##*/} --adjudicate
+  ${0##*/} -b book.epd -j 8 --dry-run
+  ${0##*/} -b book.epd --adjudicate
   ${0##*/} -b blunders.epd --ext-plies 1
 USAGE
 }
@@ -117,6 +110,7 @@ GAMES=${1:-}
 USE_NUMA=0
 [[ -n $NODE ]] && USE_NUMA=1
 
+[[ -n $BOOK ]] || die "no opening book (pass --book or set BOOK)"
 [[ -r $BOOK ]] || die "opening book not readable at $BOOK"
 
 if [[ -z ${BOOK_FORMAT:-} ]]; then
@@ -205,9 +199,7 @@ CMD=()
 CMD+=("$FASTCHESS"
     -engine cmd="$ENGINE" name="$ENGINE_NAME-w" "${ENGINE_OPTS[@]+"${ENGINE_OPTS[@]}"}"
     -engine cmd="$ENGINE" name="$ENGINE_NAME-b" "${ENGINE_OPTS[@]+"${ENGINE_OPTS[@]}"}"
-    -each proto=uci tc=inf depth="$DEPTH"
-          option.Threads="$THREADS" option.Hash="$HASH"
-          option.SyzygyPath="$TB"
+    -each proto=uci tc=inf depth="$DEPTH" option.Threads="$THREADS" option.Hash="$HASH" option.SyzygyPath="$TB"
     -rounds "$GAMES" -games 1 -repeat 1 -concurrency "$CONCURRENCY"
     -openings file="$BOOK" format="$BOOK_FORMAT" order=random plies="$PLIES"
     -srand "$SEED"
