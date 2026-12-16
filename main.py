@@ -2,6 +2,8 @@
 '''
 Engine bootloader. Selects the best available engine module based on CPU features.
 '''
+# SUPERSEDED by main_native.cpp
+
 # import everything for the benefit of pyinstaller
 import argparse
 import importlib

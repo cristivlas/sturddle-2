@@ -5,6 +5,9 @@ Build all-in-one executable using pyinstaller.
 Part of Sturddle Chess 2
 Copyright (c) 2023 - 2026 Cristian Vlasceanu.
 '''
+#
+# SUPERSEDED by tools/native-bundle/build.py
+#
 import argparse
 import glob
 import os

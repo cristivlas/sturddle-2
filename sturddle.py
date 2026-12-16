@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 
+# SUPERSEDED by main.py, main_native.cpp (predates -DNATIVE_UCI)
+
 # import everything for the benefit of pyinstaller
 import argparse
 import importlib

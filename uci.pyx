@@ -1,5 +1,7 @@
 # distutils: language = c++
 # cython: language_level = 3
+
+# SUPERSEDED by uci_native.cpp, NOT ACTIVELY MAINTAINED
 """
 Sturddle Chess Engine (c) 2022, 2023, 2024 Cristian Vlasceanu.
 -------------------------------------------------------------------------

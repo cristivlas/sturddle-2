@@ -424,7 +424,7 @@ namespace nnue
         static V quantize(float v, int scale)
         {
             if constexpr (Scale == 1)
-                return v;
+                return V(v);
             else
             {
                 constexpr double max = std::numeric_limits<V>::max();
