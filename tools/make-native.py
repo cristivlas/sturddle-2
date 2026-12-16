@@ -74,6 +74,8 @@ DEFINES = [
     'CALLBACK_PERIOD=8192',
     'NO_ASSERT',
 ]
+MIN_CLANG_VER = 18
+MIN_GCC_VER = 14
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -189,8 +191,7 @@ MSVC_ARCH_FLAGS = {
 
 
 def find_visual_studio():
-    program_files = os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')
-    vswhere = Path(program_files) / 'Microsoft Visual Studio/Installer/vswhere.exe'
+    vswhere = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
     if not vswhere.exists():
         return None
     query = ['-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64']
@@ -217,15 +218,28 @@ def find_cl():
     vs_dir = find_visual_studio()
     init_msvc_env(vs_dir)
 
-    llvm_dirs = [Path(os.environ.get('ProgramFiles', r'C:\Program Files')) / 'LLVM/bin']
+    # vcvars puts the VS bundled LLVM on PATH, prefer a standalone install
+    dirs = [Path(os.environ['ProgramFiles']) / 'LLVM/bin', os.environ['PATH']]
     if vs_dir:
-        llvm_dirs.append(vs_dir / 'VC/Tools/Llvm/x64/bin')
+        dirs.append(vs_dir / 'VC/Tools/Llvm/x64/bin')
     names = [os.environ['CL_EXE']] if os.environ.get('CL_EXE') else ['clang-cl', 'cl']
-    return find_tool(names, [os.environ['PATH'], *llvm_dirs])
+    return find_tool(names, dirs)
 
 
 def is_clang_cl(cl_exe):
     return cl_exe.stem.lower() == 'clang-cl'
+
+
+def check_compiler_version(exe, is_clang):
+    text = subprocess.check_output([exe, '--version'], text=True)
+    m = re.search(r'(\d+)\.\d+\.\d+', text)
+    if not m:
+        sys.exit(f'ERROR: cannot parse {exe} version from:\n{text}')
+    ver = int(m.group(1))
+    name, min_ver = ('clang', MIN_CLANG_VER) if is_clang else ('gcc', MIN_GCC_VER)
+    if ver < min_ver:
+        sys.exit(f'ERROR: {exe} v{ver}. {name} >= {min_ver} required.')
+    return ver
 
 
 class BuildError(RuntimeError):
@@ -301,6 +315,8 @@ class WindowsBuild(Build):
     def __init__(self, out_dir, name, arch, sources, define_args):
         self.cl_exe = find_cl()
         self.is_clang = is_clang_cl(self.cl_exe)
+        if self.is_clang:
+            check_compiler_version(self.cl_exe, True)
         self.rc_exe = find_tool(['llvm-rc' if self.is_clang else 'rc'], [self.cl_exe.parent, os.environ['PATH']])
 
         cxxflags = [
@@ -363,18 +379,9 @@ class LinuxBuild(Build):
         if not cxx:
             sys.exit('ERROR: set CXX (e.g. CXX=clang++-20) before invoking this script.')
 
-        cxx_ver = subprocess.check_output([cxx, '--version'], text=True)
-        m = re.search(r'(\d+)\.\d+\.\d+', cxx_ver)
-        if not m:
-            sys.exit(f'ERROR: cannot parse {cxx} version from:\n{cxx_ver}')
-        cc_ver = int(m.group(1))
         is_clang = 'clang' in Path(cxx).name
+        cc_ver = check_compiler_version(cxx, is_clang)
         triplet = subprocess.check_output([cxx, '-dumpmachine'], text=True).strip()
-
-        if is_clang and cc_ver < 18:
-            sys.exit(f'ERROR: {cxx} v{cc_ver}. clang >= 18 required.')
-        if (not is_clang) and cc_ver < 14:
-            sys.exit(f'ERROR: {cxx} v{cc_ver}. gcc >= 14 required.')
 
         cxxflags = [
             '-std=c++23',
