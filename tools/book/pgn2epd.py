@@ -2,6 +2,7 @@
 # Extract the positions of PGN games into an EPD book, to replay games from every ply.
 import argparse
 import io
+import logging
 import math
 import multiprocessing
 import os
@@ -23,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import chess_engine as engine
 
 CHUNK_SIZE = 4 << 20  # bytes of PGN per worker task
+MAX_WINDOWS_JOBS = 61  # ProcessPoolExecutor limit on Windows
 
 CHANCES_SLOPE = 0.00368208  # winning chances: 2 / (1 + exp(-slope * cp)) - 1
 CHANCES_CAP_CP = 1000
@@ -163,21 +165,26 @@ def read_file(extract, chunk):
     path, start, end = chunk
     with open(path, "rb") as f:
         f.seek(start)
-        text = f.read(end - start).decode(errors="replace")
+        data = f.read(end - start)
     fens = []
-    bad_games = 0
-    with io.StringIO(text, newline=None) as f:
-        while (game := chess.pgn.read_game(f)) is not None:
+    errors = []
+    with io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace", newline=None) as f:
+        while True:
+            offset = start + f.tell()
+            game = chess.pgn.read_game(f)
+            if game is None:
+                break
             if game.errors:
-                bad_games += 1
+                errors.append(f"{path}:{offset}: {'; '.join(map(str, game.errors))}")
             else:
                 fens.extend(extract(game))
-    return fens, bad_games
+    return fens, errors
 
 
 def init_worker():
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # the main process handles Ctrl+C
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    logging.getLogger("chess.pgn").setLevel(logging.CRITICAL)  # read_file reports bad games
 
 
 def interrupt(signum, frame):
@@ -192,7 +199,14 @@ def find_pgns(paths):
             yield path
 
 
+def fail(parser, error):
+    logging.error(error)
+    sys.exit(f"{parser.prog}: error: {error}")
+
+
 def main():
+    max_jobs = MAX_WINDOWS_JOBS if sys.platform == "win32" else math.inf
+
     parser = argparse.ArgumentParser(description="Extract positions from PGN games into an EPD book")
     parser.add_argument(
         "paths", nargs="+", help="PGN files, or folders to walk (symlinked subfolders are not followed)"
@@ -202,6 +216,14 @@ def main():
     parser.add_argument("-b", "--blunders", action="store_true", help="keep only the positions around blunders")
     parser.add_argument("--drop", type=float, default=0.3, help="blunder drop in winning chances (default: 0.3)")
     parser.add_argument("--max-deficit", type=int, default=300, help="skip moves made from below -N cp (default: 300)")
+    parser.add_argument(
+        "-j",
+        "--jobs",
+        type=int,
+        default=max(1, min((os.cpu_count() or 1) // 2, max_jobs)),
+        help="worker processes (default: half the cores)",
+    )
+    parser.add_argument("--log", help="log file (default: OUTPUT.log)")
     args = parser.parse_args()
 
     signal.signal(signal.SIGTERM, interrupt)
@@ -210,16 +232,34 @@ def main():
         args.step = 1
     elif args.blunders:
         parser.error("--blunders cannot be combined with --step")
+    if args.jobs < 1:
+        parser.error("jobs must be >= 1")
+    if args.jobs > max_jobs:
+        parser.error(f"jobs must be <= {max_jobs}")
     if args.step < 1:
         parser.error("step must be >= 1")
     if args.blunders:
         extract = partial(blunder_positions, drop=args.drop, max_deficit=args.max_deficit)
     else:
         extract = partial(positions, step=args.step)
+    if args.log is None:
+        args.log = f"{args.output}.log"
 
     missing = [path for path in args.paths if not Path(path).exists()]
     if missing:
         parser.error(f'not found: {", ".join(missing)}')
+
+    try:
+        logging.basicConfig(
+            filename=args.log,
+            filemode="w",
+            encoding="utf-8",
+            level=logging.INFO,
+            format="%(asctime)s %(levelname)s %(message)s",
+        )
+    except OSError as e:
+        parser.error(e)
+    logging.info(" ".join(sys.argv))
 
     print("scanning for PGN files", file=sys.stderr)
     pgns = list(find_pgns(args.paths))
@@ -234,15 +274,18 @@ def main():
     total = 0
     bad_games = 0
     tmp = f"{args.output}.tmp"  # a failed run must not leave a partial book
-    pool = ProcessPoolExecutor(initializer=init_worker)
+    pool = ProcessPoolExecutor(args.jobs, initializer=init_worker)
     try:
         chunks = [chunk for path in pgns for chunk in split_pgn(path)]
         with open(tmp, "w") as out:
             results = pool.map(partial(read_file, extract), chunks)
             with tqdm(results, total=len(chunks), unit="chunk", dynamic_ncols=True) as progress:
-                for fens, bad in progress:
+                for fens, errors in progress:
                     total += len(fens)
-                    bad_games += bad
+                    bad_games += len(errors)
+                    for message in errors:
+                        logging.warning(message)
+                        progress.write(message, file=sys.stderr)
                     for fen in fens:
                         key = " ".join(fen.split()[:4])  # ignore move counters
                         if key not in seen:
@@ -252,7 +295,7 @@ def main():
         if seen:
             os.replace(tmp, args.output)
     except (OSError, BrokenProcessPool) as e:
-        sys.exit(f"{parser.prog}: error: {e}")
+        fail(parser, e)
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
         for worker in multiprocessing.active_children():  # don't wait for chunks in progress
@@ -260,11 +303,15 @@ def main():
         Path(tmp).unlink(missing_ok=True)
 
     if not seen:
-        sys.exit(f"{parser.prog}: error: no positions found")
+        fail(parser, "no positions found")
 
-    print(f"{len(pgns)} files, {total} positions, {len(seen)} unique -> {args.output}")
+    summary = f"{len(pgns)} files, {total} positions, {len(seen)} unique -> {args.output}"
+    logging.info(summary)
+    print(summary)
     if bad_games:
-        print(f"skipped {bad_games} bad games", file=sys.stderr)
+        skipped = f"skipped {bad_games} bad games"
+        logging.info(skipped)
+        print(skipped, file=sys.stderr)
 
 
 if __name__ == "__main__":
