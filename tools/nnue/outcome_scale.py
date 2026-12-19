@@ -13,6 +13,8 @@ KING_LABELS = ["QQ", "QK", "KQ", "KK"]  # white side / black side of the board
 OUTCOME_SIDE_KEYS = ("outcome_scale_wtm", "outcome_scale_btm")  # per-side profile keys, as train_torch
 Z95 = 1.96
 RETRY_GROWTH = 2  # --strict: sample and --max-rows growth per retry
+FIT_TOL = 1e-12  # Newton stop: relative step in beta
+FIT_EPS = 10  # but no tighter than this many eps of the input dtype (float32 bottoms out near 1e-7)
 
 
 def popcount(bb):
@@ -110,6 +112,7 @@ def member_profile_table(data, filepath, alt_dir):
 
 def fit_scale(cp, y, beta=1.0 / 400.0):
     """Newton's method on beta = 1/S; the 1-D logistic BCE is convex in beta."""
+    tol = max(FIT_TOL, FIT_EPS * np.finfo(np.result_type(cp, y, np.float32)).eps)
     for _ in range(100):
         p = 1.0 / (1.0 + np.exp(-np.clip(beta * cp, -30.0, 30.0)))
         grad = np.dot(p - y, cp)
@@ -118,7 +121,7 @@ def fit_scale(cp, y, beta=1.0 / 400.0):
             return float("nan")
         step = grad / hess
         beta -= step
-        if abs(step) < 1e-12 * max(abs(beta), 1e-12):
+        if abs(step) < tol * max(abs(beta), 1e-12):
             break
     # beta <= 0 (curve inverts) or a non-positive/absurd S means the fit didn't converge.
     if beta <= 0.0:
