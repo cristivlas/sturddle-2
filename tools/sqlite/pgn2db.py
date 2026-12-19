@@ -10,9 +10,15 @@ import chess.pgn as pgn
 import chess.syzygy
 import logging
 import random
+import sys
 from dbutils.sqlite import SQLConn
 from itertools import islice
+from pathlib import Path
 from tqdm import tqdm
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+import chess_engine as engine
 
 CCRL_TRANSLATE_EVAL = str.maketrans(',', '.', '#]')
 MIN_DEPTH_ERROR = '--min-depth requires cutechess or fastchess PGN'
@@ -164,6 +170,10 @@ def is_mismatch(score, outcome, threshold):
     return (score > threshold and outcome == -1) or (score < -threshold and outcome == 1)
 
 
+def board_epd(board):
+    return engine.epd_native(engine.BoardState(board))
+
+
 def in_tablebase(board, tablebase, tb_pieces):
     return tablebase and not board.castling_rights and chess.popcount(board.occupied) <= tb_pieces
 
@@ -223,13 +233,13 @@ def is_blunder(before, after, mover):
     return winning_chances(before, mover) - winning_chances(after, mover) > BLUNDER_DROP
 
 
-def first_blunder(movers, forced, scores, epds, lichess):
-    """Mainline index of the first confirmed blunder, or None; epds has one more position than scores."""
-    seen = {epds[0]}
+def first_blunder(movers, forced, scores, keys, lichess):
+    """Mainline index of the first confirmed blunder, or None; keys has one more position than scores."""
+    seen = {keys[0]}
     repeats = []  # the position after each move occurred before
-    for epd in epds[1:]:
-        repeats.append(epd in seen)
-        seen.add(epd)
+    for key in keys[1:]:
+        repeats.append(key in seen)
+        seen.add(key)
     for k in range(1, len(scores) - 1):
         mover, before, after = movers[k], scores[k - 1], scores[k + 1]
         # a lichess eval comes after the move, so it already shows the blunder
@@ -289,6 +299,7 @@ def pgn_to_epd(args, game, lichess, line, stats, tablebase, tb_pieces):
     epd_list = []
 
     mate_score = args.mate_score
+    debug = args.debug
 
     # Get game outcome
     white_outcome, black_outcome = get_game_outcome(game, stats)
@@ -298,7 +309,7 @@ def pgn_to_epd(args, game, lichess, line, stats, tablebase, tb_pieces):
     mainline = list(game.mainline())
     ply_count = len(mainline)
     tb_outcome = None
-    movers, forced, scores, epds = [], [], [], []  # for --skip-blunders
+    movers, forced, scores, keys = [], [], [], []  # for --skip-blunders
     for node_index in range(ply_count):
         # the first tablebase position decides the game, the moves after it are dropped
         if in_tablebase(board, tablebase, tb_pieces):
@@ -307,9 +318,6 @@ def pgn_to_epd(args, game, lichess, line, stats, tablebase, tb_pieces):
 
         current_node = mainline[node_index]
         stats.positions_parsed += 1
-
-        # Current board position
-        epd = board.epd()
 
         # Side for whom the evaluation applies
         side_to_move = board.turn
@@ -326,13 +334,14 @@ def pgn_to_epd(args, game, lichess, line, stats, tablebase, tb_pieces):
             stats.positions_parsed -= 1  # hack: keep stats straight
             break
 
-        logging.debug(f'{node_index}: {epd}, {current_move}')
+        if debug:
+            logging.debug(f'{node_index}: {current_move}')
 
         book = comment.lower().startswith('book')
         score = None
         if args.skip_blunders:
             movers.append(side_to_move)
-            epds.append(epd)
+            keys.append(board._transposition_key())
             forced.append(len(list(islice(board.legal_moves, 2))) == 1)
             if not book:
                 score = parse_score(comment, lichess, args.convert_comma)
@@ -381,6 +390,7 @@ def pgn_to_epd(args, game, lichess, line, stats, tablebase, tb_pieces):
             board.push(current_move)
             continue
 
+        epd = board_epd(board)
         move_san = board.san(current_move)
 
         # Make the move
@@ -394,7 +404,8 @@ def pgn_to_epd(args, game, lichess, line, stats, tablebase, tb_pieces):
             stats.positions_filtered_limit += 1
             continue
         score = score.score(mate_score=mate_score)
-        logging.debug(f'{epd}, {current_move}, {move_san}, {score}')
+        if debug:
+            logging.debug(f'{epd}, {current_move}, {move_san}, {score}')
 
         if args.limit is not None and abs(score) > args.limit:
             stats.positions_filtered_limit += 1
@@ -409,7 +420,7 @@ def pgn_to_epd(args, game, lichess, line, stats, tablebase, tb_pieces):
                     stats.positions_parsed -= 1  # hack: keep stats straight
                     break
 
-                epd = board.epd()  # the position after applying current move
+                epd = board_epd(board)  # the position after applying current move
                 side_to_move = board.turn
                 # Get the move following the EPD
                 next_node = mainline[node_index + 1]
@@ -434,13 +445,14 @@ def pgn_to_epd(args, game, lichess, line, stats, tablebase, tb_pieces):
             stats.positions_filtered_mismatch += 1
             continue
 
-        logging.debug(f"{['black', 'white'][side_to_move]} score: {score}, result: {outcome} ({game.headers.get('Result', '*')})")
-        logging.debug(f"+++ {epd}, {score}, {current_move.uci()}, {move_san}, {outcome}\n")
+        if debug:
+            logging.debug(f"{['black', 'white'][side_to_move]} score: {score}, result: {outcome} ({game.headers.get('Result', '*')})")
+            logging.debug(f"+++ {epd}, {score}, {current_move.uci()}, {move_san}, {outcome}\n")
         epd_list.append((epd, score, current_move.uci(), move_san, move_from, move_to, outcome))
 
     if args.skip_blunders:
-        epds.append(board.epd())
-        ply = first_blunder(movers, forced, scores, epds, lichess)
+        keys.append(board._transposition_key())
+        ply = first_blunder(movers, forced, scores, keys, lichess)
         if ply is not None:
             logging.info(f'{args.pgn_file}:{line}: blunder at ply {ply + 1}')
             stats.games_with_blunder += 1
