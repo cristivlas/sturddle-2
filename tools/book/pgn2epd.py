@@ -13,6 +13,7 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from functools import partial
+from itertools import islice
 from pathlib import Path
 
 import chess.engine
@@ -47,11 +48,14 @@ def full_fen(state, board):
     return f"{engine.epd_native(state)} {board.halfmove_clock} {board.fullmove_number}"
 
 
-def positions(game, step):
+def positions(game, step, stop=None):
+    """Every step-th position, up to the stop-th move if given."""
     board = game.board()
     state = engine.BoardState(board)
     ply = 0
-    for node in game.mainline():
+    for i, node in enumerate(game.mainline()):
+        if i == stop:
+            return
         if not node.comment.startswith("book"):
             if ply % step == 0:
                 yield full_fen(state, board)
@@ -110,22 +114,23 @@ def is_blunder(before, after, mover, drop):
     return winning_chances(before, mover) - winning_chances(after, mover) > drop
 
 
-def blunder_positions(game, drop, max_deficit):
-    """Positions one ply before, at and after each blunder."""
+def scan(game):
+    """Per mainline move: mover, forced, score and repetition."""
     board = game.board()
-    state = engine.BoardState(board)
-    fens, movers, forced, scores, repeats = [], [], [], [], []
+    movers, forced, scores, repeats = [], [], [], []
     for node in game.mainline():
         if not node.move:
             break
-        fens.append(full_fen(state, board))
         movers.append(board.turn)
-        forced.append(board.legal_moves.count() == 1)
+        forced.append(len(list(islice(board.legal_moves, 2))) == 1)
         scores.append(None if forced[-1] or node.comment.startswith("book") else parse_eval(node.comment, board.turn))
         board.push(node.move)
-        state.apply(node.move)
         repeats.append(board.is_repetition(2))
+    return movers, forced, scores, repeats
 
+
+def blunder_plies(movers, forced, scores, repeats, drop, max_deficit):
+    """Mainline indices of the confirmed blunders."""
     for k in range(1, len(scores) - 1):
         mover, before, after, own = movers[k], scores[k - 1], scores[k + 1], scores[k]
         if forced[k + 1] and k + 3 < len(scores):
@@ -139,7 +144,28 @@ def blunder_positions(game, drop, max_deficit):
         # walking into mate needs no confirmation
         own_later = [s for s in scores[k + 2 : k + 2 + 2 * CONFIRM_EVALS : 2] if s is not None]
         if mate_sign(after, mover) < 0 or any(is_blunder(own, s, mover, drop) for s in own_later):
-            yield from fens[k - 1 : k + 2]
+            yield k
+
+
+def blunder_positions(game, drop, max_deficit):
+    """Positions one ply before, at and after each blunder."""
+    keep = {i for k in blunder_plies(*scan(game), drop, max_deficit) for i in range(k - 1, k + 2)}
+    if not keep:
+        return
+    last = max(keep)
+    board = game.board()
+    state = engine.BoardState(board)
+    for i, node in enumerate(game.mainline()):
+        if i in keep:
+            yield full_fen(state, board)
+        if i == last:
+            return
+        board.push(node.move)
+        state.apply(node.move)
+
+
+def first_blunder(game, drop, max_deficit):
+    return next(blunder_plies(*scan(game), drop, max_deficit), None)
 
 
 def game_offset(f, pos):
@@ -161,13 +187,14 @@ def split_pgn(path):
     return [(path, start, end) for start, end in zip(offsets, offsets[1:])]
 
 
-def read_file(extract, chunk):
+def read_file(extract, find_cut, chunk):
     path, start, end = chunk
     with open(path, "rb") as f:
         f.seek(start)
         data = f.read(end - start)
     fens = []
     errors = []
+    cuts = []
     with io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace", newline=None) as f:
         while True:
             offset = start + f.tell()
@@ -176,9 +203,12 @@ def read_file(extract, chunk):
                 break
             if game.errors:
                 errors.append(f"{path}:{offset}: {'; '.join(map(str, game.errors))}")
+            elif find_cut and (stop := find_cut(game)) is not None:
+                cuts.append(f"{path}:{offset}: blunder at ply {stop + 1}")
+                fens.extend(extract(game, stop=stop))
             else:
                 fens.extend(extract(game))
-    return fens, errors
+    return fens, errors, cuts
 
 
 def init_worker():
@@ -206,23 +236,17 @@ def fail(parser, error):
 
 def main():
     max_jobs = MAX_WINDOWS_JOBS if sys.platform == "win32" else math.inf
+    jobs = max(1, min((os.cpu_count() or 1) // 2, max_jobs))
 
     parser = argparse.ArgumentParser(description="Extract positions from PGN games into an EPD book")
-    parser.add_argument(
-        "paths", nargs="+", help="PGN files, or folders to walk (symlinked subfolders are not followed)"
-    )
+    parser.add_argument("paths", nargs="+", help="PGN files or folders (symlinked folders are skipped)")
     parser.add_argument("-o", "--output", required=True, help="EPD output file")
     parser.add_argument("-s", "--step", type=int, help="keep every Nth ply of each game (default: 1)")
     parser.add_argument("-b", "--blunders", action="store_true", help="keep only the positions around blunders")
+    parser.add_argument("--cut-blunders", action="store_true", help="stop each game before its first blunder")
     parser.add_argument("--drop", type=float, default=0.3, help="blunder drop in winning chances (default: 0.3)")
     parser.add_argument("--max-deficit", type=int, default=300, help="skip moves made from below -N cp (default: 300)")
-    parser.add_argument(
-        "-j",
-        "--jobs",
-        type=int,
-        default=max(1, min((os.cpu_count() or 1) // 2, max_jobs)),
-        help="worker processes (default: half the cores)",
-    )
+    parser.add_argument("-j", "--jobs", type=int, default=jobs, help="worker processes (default: half the cores)")
     parser.add_argument("--log", help="log file (default: OUTPUT.log)")
     args = parser.parse_args()
 
@@ -232,6 +256,8 @@ def main():
         args.step = 1
     elif args.blunders:
         parser.error("--blunders cannot be combined with --step")
+    if args.blunders and args.cut_blunders:
+        parser.error("--blunders cannot be combined with --cut-blunders")
     if args.jobs < 1:
         parser.error("jobs must be >= 1")
     if args.jobs > max_jobs:
@@ -242,6 +268,7 @@ def main():
         extract = partial(blunder_positions, drop=args.drop, max_deficit=args.max_deficit)
     else:
         extract = partial(positions, step=args.step)
+    find_cut = partial(first_blunder, drop=args.drop, max_deficit=args.max_deficit) if args.cut_blunders else None
     if args.log is None:
         args.log = f"{args.output}.log"
 
@@ -273,19 +300,23 @@ def main():
     seen = set()
     total = 0
     bad_games = 0
+    cut_games = 0
     tmp = f"{args.output}.tmp"  # a failed run must not leave a partial book
     pool = ProcessPoolExecutor(args.jobs, initializer=init_worker)
     try:
         chunks = [chunk for path in pgns for chunk in split_pgn(path)]
         with open(tmp, "w") as out:
-            results = pool.map(partial(read_file, extract), chunks)
+            results = pool.map(partial(read_file, extract, find_cut), chunks)
             with tqdm(results, total=len(chunks), unit="chunk", dynamic_ncols=True) as progress:
-                for fens, errors in progress:
+                for fens, errors, cuts in progress:
                     total += len(fens)
                     bad_games += len(errors)
+                    cut_games += len(cuts)
                     for message in errors:
                         logging.warning(message)
                         progress.write(message, file=sys.stderr)
+                    for message in cuts:
+                        logging.info(message)
                     for fen in fens:
                         key = " ".join(fen.split()[:4])  # ignore move counters
                         if key not in seen:
@@ -308,6 +339,10 @@ def main():
     summary = f"{len(pgns)} files, {total} positions, {len(seen)} unique -> {args.output}"
     logging.info(summary)
     print(summary)
+    if args.cut_blunders:
+        cut = f"cut {cut_games} games at their first blunder"
+        logging.info(cut)
+        print(cut, file=sys.stderr)
     if bad_games:
         skipped = f"skipped {bad_games} bad games"
         logging.info(skipped)
