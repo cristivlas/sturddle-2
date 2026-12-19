@@ -249,7 +249,30 @@ def first_blunder(movers, forced, scores, epds, lichess):
     return None
 
 
-def pgn_to_epd(args, game, lichess, stats, tablebase, tb_pieces):
+class PGNReader:
+    """Reads the games of a PGN file and the line each one starts on."""
+    def __init__(self, f):
+        self.f = f
+        self.line = 0
+        self.start = None
+
+    def readline(self):
+        text = self.f.readline()
+        self.line += 1
+        if self.start is None and text.strip():
+            self.start = self.line
+        return text
+
+    def __iter__(self):
+        while True:
+            self.start = None
+            game = pgn.read_game(self)
+            if game is None:
+                return
+            yield game
+
+
+def pgn_to_epd(args, game, lichess, line, stats, tablebase, tb_pieces):
     """
     Extracts positions with evaluations and their corresponding next move (best response)
     Returns a list of (epd, score, move_uci, move_san, move_from, move_to, outcome) tuples
@@ -419,7 +442,7 @@ def pgn_to_epd(args, game, lichess, stats, tablebase, tb_pieces):
         epds.append(board.epd())
         ply = first_blunder(movers, forced, scores, epds, lichess)
         if ply is not None:
-            logging.info(f'game {stats.games}: blunder at ply {ply + 1}')
+            logging.info(f'{args.pgn_file}:{line}: blunder at ply {ply + 1}')
             stats.games_with_blunder += 1
             stats.positions_filtered_blunder += len(epd_list)
             count_outcome(stats, white_outcome, -1)
@@ -552,13 +575,10 @@ def main(args, stats):
         # Open PGN file and process games sequentially
         # errors='replace': tolerate stray non-UTF-8 bytes (e.g. Latin-1 in opening book headers)
         with open(args.pgn_file, 'r', encoding='utf-8-sig', errors='replace') as pgn_data:
-            game_iter = iter(lambda: pgn.read_game(pgn_data), None)
+            reader = PGNReader(pgn_data)
             pending = 0  # inserted since the last commit
 
-            for game in tqdm(game_iter, total=num_games):
-                if game is None:
-                    continue
-
+            for game in tqdm(reader, total=num_games):
                 stats.games += 1
 
                 if not check_opening(allowed_openings, game):
@@ -574,7 +594,7 @@ def main(args, stats):
                     continue
 
                 lichess = args.lichess or game.headers.get('Site', '').lower().startswith('https://lichess.org/')
-                epd_list = pgn_to_epd(args, game, lichess, stats, tablebase, tb_pieces)
+                epd_list = pgn_to_epd(args, game, lichess, reader.start, stats, tablebase, tb_pieces)
 
                 if not epd_list:
                     continue
