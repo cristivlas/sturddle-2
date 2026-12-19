@@ -55,7 +55,7 @@ SCALE = 100.0
 OUTCOME_SCALE_CI = 0.02  # fitted outcome scale: 95% CI as a fraction of S
 OUTCOME_SCALE_START = 400.0  # Newton start, cp
 FIT_READ_SLICES = 256  # slices per read while fitting
-SCHED_THRESHOLD = 0.1  # --schedule: min relative improvement, as a fraction of the learn rate
+SCHED_THRESHOLD = 1.0  # --schedule: min relative improvement, as a fraction of the learn rate
 
 
 # ---------------------------------------------------------------------------
