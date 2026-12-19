@@ -1,24 +1,37 @@
 #!/usr/bin/env python3
 # Construct training DBs from PGNs that contain evaluations.
 import argparse
+import math
 import os
 import re
 import chess
+import chess.engine
 import chess.pgn as pgn
 import chess.syzygy
 import logging
 import random
 from dbutils.sqlite import SQLConn
+from itertools import islice
 from tqdm import tqdm
 
 CCRL_TRANSLATE_EVAL = str.maketrans(',', '.', '#]')
 MIN_DEPTH_ERROR = '--min-depth requires cutechess or fastchess PGN'
 DEPTH_RE = re.compile(r'\s*[+-]?[\w.,#]+/(\d+)')
+SCORE_ERRORS = (ValueError, IndexError, OverflowError)
+
+BLUNDER_DROP = 0.3  # drop in winning chances
+BLUNDER_MAX_DEFICIT = 300  # moves made from below -N cp are not blunders
+CHANCES_SLOPE = 0.00368208  # winning chances: 2 / (1 + exp(-slope * cp)) - 1
+CHANCES_CAP_CP = 1000
+MATE_BLUNDER_CP = 700  # mate given up for less, or walked into from more than minus this
+MATE_SCORE_CP = 100_000
+CONFIRM_EVALS = 3  # own evals after the move that can confirm a drop
 
 class Statistics:
     def __init__(self, args):
         self.color = args.color
         self.syzygy = args.syzygy
+        self.skip_blunders = args.skip_blunders
         self.positions_parsed = 0
         self.positions_filtered_book = 0
         self.positions_filtered_check = 0
@@ -40,6 +53,7 @@ class Statistics:
         self.games_lost_on_time = 0
         self.games_filtered_opening = 0
         self.games_readjudicated = 0
+        self.games_with_blunder = 0
 
     def log_summary(self):
         total_filtered = (
@@ -94,6 +108,8 @@ class Statistics:
         logging.info(f"Games filtered by opening: {self.games_filtered_opening:,}")
         if self.syzygy:
             logging.info(f"Games re-adjudicated (syzygy): {self.games_readjudicated:,}")
+        if self.skip_blunders:
+            logging.info(f"Games with blunders: {self.games_with_blunder:,}")
 
         if total_games > 0:
             logging.info(f"  - White wins: {self.white_wins:,} ({self.white_wins/total_games*100:.2f}%)")
@@ -146,7 +162,113 @@ def is_mismatch(score, outcome, threshold):
     return (score > threshold and outcome == -1) or (score < -threshold and outcome == 1)
 
 
-def pgn_to_epd(args, game, stats, tablebase, tb_pieces):
+def in_tablebase(board, tablebase, tb_pieces):
+    return tablebase and not board.castling_rights and chess.popcount(board.occupied) <= tb_pieces
+
+
+def eval_comment(node, lichess):
+    """The eval part of a move comment, or None."""
+    if lichess:
+        comment = node.comment.strip()
+        return comment if comment.startswith('[%eval') else None
+    return node.comment.split('/')[0].strip() or None
+
+
+def parse_score(comment, lichess, convert_comma):
+    """Score in an eval comment, from the side the PGN reports it for; None if empty or mate in 0."""
+    comment = re.sub(r'\([^)]*\)', '', comment).strip()
+    if lichess:
+        text = comment.split()[1][:-1]
+    else:
+        parts = comment.strip('{}').split()
+        if not parts:
+            return None
+        text = parts[1].translate(CCRL_TRANSLATE_EVAL) if parts[0].startswith('[%eval') else parts[0]
+    if convert_comma:
+        text = text.replace(',', '.')
+    if text.startswith(('#', 'M', '+M', '-M')):
+        mate = int(text.replace('#', '').replace('M', ''))
+        return chess.engine.Mate(mate) if mate else None
+    return chess.engine.Cp(int(float(text) * 100))
+
+
+def node_score(node, mover, lichess, convert_comma):
+    """PovScore of a move's eval; None if missing, book, depth 1 or unreadable."""
+    comment = eval_comment(node, lichess)
+    if not comment or comment.lower().startswith('book'):
+        return None
+    depth = DEPTH_RE.match(node.comment)
+    if depth and int(depth[1]) <= 1:
+        return None
+    try:
+        score = parse_score(comment, lichess, convert_comma)
+    except SCORE_ERRORS:
+        return None
+    return None if score is None else chess.engine.PovScore(score, chess.WHITE if lichess else mover)
+
+
+def scan(game, lichess, convert_comma, tablebase, tb_pieces):
+    """Per move up to the first tablebase position: mover, forced, score and repetition."""
+    board = game.board()
+    movers, forced, scores, repeats = [], [], [], []
+    for node in game.mainline():
+        if not node.move or in_tablebase(board, tablebase, tb_pieces):
+            break
+        movers.append(board.turn)
+        forced.append(len(list(islice(board.legal_moves, 2))) == 1)
+        scores.append(None if forced[-1] else node_score(node, board.turn, lichess, convert_comma))
+        board.push(node.move)
+        repeats.append(board.is_repetition(2))
+    return movers, forced, scores, repeats
+
+
+def cp(score, mover, mate_score=MATE_SCORE_CP):
+    return score.pov(mover).score(mate_score=mate_score)
+
+
+def winning_chances(score, mover):
+    x = max(-CHANCES_CAP_CP, min(CHANCES_CAP_CP, cp(score, mover, CHANCES_CAP_CP)))
+    return 2 / (1 + math.exp(-CHANCES_SLOPE * x)) - 1
+
+
+def mate_sign(score, mover):
+    pov = score.pov(mover)
+    if not pov.is_mate():
+        return 0
+    return 1 if pov > chess.engine.Cp(0) else -1
+
+
+def is_blunder(before, after, mover):
+    had, has = mate_sign(before, mover), mate_sign(after, mover)
+    if had > 0 and has <= 0:
+        return cp(after, mover) < MATE_BLUNDER_CP
+    if has < 0 and had >= 0:
+        return cp(before, mover) > -MATE_BLUNDER_CP
+    return winning_chances(before, mover) - winning_chances(after, mover) > BLUNDER_DROP
+
+
+def first_blunder(movers, forced, scores, repeats, lichess):
+    """Mainline index of the first confirmed blunder, or None."""
+    for k in range(1, len(scores) - 1):
+        mover, before, after = movers[k], scores[k - 1], scores[k + 1]
+        # a lichess eval comes after the move, so it already shows the blunder
+        own = before if lichess else scores[k]
+        if forced[k + 1] and k + 3 < len(scores):
+            after = scores[k + 3]
+        if repeats[k] or repeats[k + 1] or before is None or after is None or own is None:
+            continue
+        if cp(before, mover) < -BLUNDER_MAX_DEFICIT:
+            continue
+        if not is_blunder(before, after, mover):
+            continue
+        # walking into mate needs no confirmation
+        own_later = [s for s in scores[k + 2 : k + 2 + 2 * CONFIRM_EVALS : 2] if s is not None]
+        if mate_sign(after, mover) < 0 or any(is_blunder(own, s, mover) for s in own_later):
+            return k
+    return None
+
+
+def pgn_to_epd(args, game, lichess, stats, tablebase, tb_pieces):
     """
     Extracts positions with evaluations and their corresponding next move (best response)
     Returns a list of (epd, score, move_uci, move_san, move_from, move_to, outcome) tuples
@@ -156,11 +278,6 @@ def pgn_to_epd(args, game, stats, tablebase, tb_pieces):
     is made -- for "normal" PGNs, assumed to be created by cutechess-cli from UCI responses,
     and AFTER the move is made -- for lichess evaluated/annotated games.
     """
-    lichess = args.lichess
-    if game.headers.get('Site', '').lower().startswith('https://lichess.org/'):
-        # logging.debug('using lichess.org eval format')
-        lichess = True
-
     if lichess and args.min_depth:
         raise ValueError(MIN_DEPTH_ERROR)
 
@@ -179,7 +296,7 @@ def pgn_to_epd(args, game, stats, tablebase, tb_pieces):
     tb_outcome = None
     for node_index in range(ply_count):
         # the first tablebase position decides the game, the moves after it are dropped
-        if tablebase and not board.castling_rights and chess.popcount(board.occupied) <= tb_pieces:
+        if in_tablebase(board, tablebase, tb_pieces):
             tb_outcome = tablebase_outcome(tablebase, board)
             break
 
@@ -195,13 +312,7 @@ def pgn_to_epd(args, game, stats, tablebase, tb_pieces):
         # Get the move from current position
         current_move = current_node.move
 
-        # Check if this position has an evaluation
-        if lichess:
-            comment = current_node.comment.strip()
-            if not comment.startswith('[%eval'):
-                comment = None
-        else:
-            comment = current_node.comment.split('/')[0].strip()
+        comment = eval_comment(current_node, lichess)
         if not comment:
             # If no evaluation, skip the rest of the game
             stats.games_with_no_eval += 1
@@ -257,48 +368,18 @@ def pgn_to_epd(args, game, stats, tablebase, tb_pieces):
         # Make the move
         board.push(current_move)
 
-        # logging.debug(comment)
-        # Parse score in centipawns from side-to-move perspective
-        # Format: { +0.26/3 0.044s } or { -0.20/3 0.048s }
-        comment = re.sub(r'\([^)]*\)', '', comment).strip()
-        # logging.debug(comment)
-
-        if lichess:
-            score_str = comment.split()[1][:-1]
-        else:
-            parts = comment.strip('{}').split()
-            if not parts:
-                continue
-
-            if parts[0].startswith('[%eval'):
-                score_str = parts[1].translate(CCRL_TRANSLATE_EVAL)
-                logging.debug(f'ccrl eval: {parts} {score_str}')
-            else:
-                score_str = parts[0]
-
-        logging.debug(f'{epd}, {current_move}, {move_san}, {score_str}')
-
-        if args.convert_comma:
-            score_str = score_str.replace(',', '.')
-
-        if score_str.startswith('#') or score_str.startswith('M') or score_str.startswith('+M') or score_str.startswith('-M'):
-            if not mate_score:
-                stats.positions_filtered_limit += 1
-                continue
-
-            # Remove leading +/- and # to get mate in moves
-            mate_str = score_str.lstrip('+-M#')
-            mate_in = int(mate_str)
-            # Preserve the sign from the original score
-            sign = -1 if score_str.startswith('-') else 1
-            score = int(sign * (mate_score - abs(mate_in)))
-            # logging.debug(f'mate score: {score}')
-        else:
-            try:
-                score = int(float(score_str) * 100)
-            except:
-                logging.exception(comment)
-                continue
+        try:
+            score = parse_score(comment, lichess, args.convert_comma)
+        except SCORE_ERRORS:
+            logging.exception(comment)
+            continue
+        if score is None:
+            continue
+        if score.is_mate() and not mate_score:
+            stats.positions_filtered_limit += 1
+            continue
+        score = score.score(mate_score=mate_score)
+        logging.debug(f'{epd}, {current_move}, {move_san}, {score}')
 
         if args.limit is not None and abs(score) > args.limit:
             stats.positions_filtered_limit += 1
@@ -470,6 +551,7 @@ def main(args, stats):
         # errors='replace': tolerate stray non-UTF-8 bytes (e.g. Latin-1 in opening book headers)
         with open(args.pgn_file, 'r', encoding='utf-8-sig', errors='replace') as pgn_data:
             game_iter = iter(lambda: pgn.read_game(pgn_data), None)
+            pending = 0  # inserted since the last commit
 
             for game in tqdm(game_iter, total=num_games):
                 if game is None:
@@ -489,7 +571,15 @@ def main(args, stats):
                     stats.games_lost_on_time += 1
                     continue
 
-                epd_list = pgn_to_epd(args, game, stats, tablebase, tb_pieces)
+                lichess = args.lichess or game.headers.get('Site', '').lower().startswith('https://lichess.org/')
+                if args.skip_blunders:
+                    ply = first_blunder(*scan(game, lichess, args.convert_comma, tablebase, tb_pieces), lichess)
+                    if ply is not None:
+                        stats.games_with_blunder += 1
+                        logging.info(f'game {stats.games}: blunder at ply {ply + 1}')
+                        continue
+
+                epd_list = pgn_to_epd(args, game, lichess, stats, tablebase, tb_pieces)
 
                 if not epd_list:
                     continue
@@ -505,9 +595,11 @@ def main(args, stats):
 
                 assert args.unique or csr.rowcount == len(epd_list)
                 stats.positions_inserted += csr.rowcount
+                pending += csr.rowcount
 
-                if stats.positions_inserted % args.commit_threshold == 0:
+                if pending >= args.commit_threshold:
                     sqlconn.commit()
+                    pending = 0
 
     stats.log_summary()
 
@@ -544,6 +636,7 @@ if __name__ == '__main__':
     parser.add_argument('--no-capture', action='store_true', default=True, help='exclude capturing moves (default: True)')
     parser.add_argument('--check', action='store_false', dest='no_check', help='include in-check position and checking moves (default: False)')
     parser.add_argument('--no-check', action='store_true', help='exclude in-check position and checking moves (default: True)')
+    parser.add_argument('--skip-blunders', action='store_true', help='skip games with a blunder')
     parser.add_argument('--shuffle', action='store_true', default=True, help='shuffle positions within each game before inserting into database (default: True)')
     parser.add_argument('--no-shuffle', action='store_false', dest='shuffle')
     parser.add_argument('--unique', action='store_true', dest='unique', default=True, help="store unique positions (use EPD as primary key, default: True)")
