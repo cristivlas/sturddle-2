@@ -259,6 +259,17 @@ def first_blunder(movers, forced, scores, keys, lichess):
     return None
 
 
+class SanRecorder(pgn.GameBuilder):
+    """Builds games that keep each move's PGN text as node.san_text."""
+    def parse_san(self, board, san):
+        self.san = san
+        return super().parse_san(board, san)
+
+    def visit_move(self, board, move):
+        super().visit_move(board, move)
+        self.variation_stack[-1].san_text = self.san
+
+
 class PGNReader:
     """Reads the games of a PGN file and the line each one starts on."""
     def __init__(self, f):
@@ -276,7 +287,7 @@ class PGNReader:
     def __iter__(self):
         while True:
             self.start = None
-            game = pgn.read_game(self)
+            game = pgn.read_game(self, Visitor=SanRecorder)
             if game is None:
                 return
             yield game
@@ -372,29 +383,33 @@ def pgn_to_epd(args, game, lichess, line, stats, tablebase, tb_pieces):
                 board.push(current_move)
                 continue
 
-        if args.no_check:
-            if board.is_check():
-                logging.debug('--- in-check\n')
-                stats.positions_filtered_check += 1
-                board.push(current_move)
-                continue
-            if board.gives_check(current_move):
-                logging.debug('--- check\n')
-                stats.positions_filtered_check += 1
-                board.push(current_move)
-                continue
-
-        if args.no_capture and board.is_capture(current_move):
-            logging.debug('--- capture\n')
-            stats.positions_filtered_capture += 1
+        if args.no_check and board.is_check():
+            logging.debug('--- in-check\n')
+            stats.positions_filtered_check += 1
             board.push(current_move)
             continue
 
-        epd = board_epd(board)
-        move_san = board.san(current_move)
+        capture = board.is_capture(current_move)
+        epd = None if args.no_capture and capture else board_epd(board)
 
         # Make the move
         board.push(current_move)
+        check = board.is_check()
+
+        if args.no_check and check:
+            logging.debug('--- check\n')
+            stats.positions_filtered_check += 1
+            continue
+
+        if args.no_capture and capture:
+            logging.debug('--- capture\n')
+            stats.positions_filtered_capture += 1
+            continue
+
+        # the PGN move text, which python-chess reads without the check mark
+        move_san = current_node.san_text
+        if check:
+            move_san += '#' if board.is_checkmate() else '+'
 
         if not args.skip_blunders:
             score = parse_score(comment, lichess, args.convert_comma)
