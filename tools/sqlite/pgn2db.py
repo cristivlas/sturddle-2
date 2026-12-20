@@ -605,8 +605,13 @@ def main(args, stats):
             reader = PGNReader(pgn_data)
             pending = 0  # inserted since the last commit
 
-            for game in tqdm(reader, total=num_games):
+            # with the average rate, ETA = elapsed * bytes left / bytes read
+            progress = tqdm(reader, total=num_games, smoothing=0)
+            for game in progress:
                 stats.games += 1
+                pos = pgn_data.buffer.tell()
+                if pos > 1 << 20:  # past the read-ahead noise
+                    progress.total = stats.games * file_size // pos
 
                 if not check_opening(allowed_openings, game):
                     stats.games_filtered_opening += 1
