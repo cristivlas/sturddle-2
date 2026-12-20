@@ -9,35 +9,39 @@ import numpy as np
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'sqlite')))
 from dbutils.sqlite import SQLConn
-from tqdm.contrib import tenumerate
+from tqdm import tqdm
 
-'''
-Convert chess.Board to array of features (packed as np.uint64)
-Discard castling rights and en-passant square info.
-'''
-def encode(board, test=False):
-    mask_black = board.occupied_co[chess.BLACK]
-    mask_white = board.occupied_co[chess.WHITE]
+BATCH_ROWS = 65536
+UINT64_MASK = (1 << 64) - 1
 
-    bitboards = [[pcs & mask_black, pcs & mask_white] for pcs in (
-        board.kings,
-        board.pawns,
-        board.knights,
-        board.bishops,
-        board.rooks,
-        board.queens)
-    ]
-    array = np.asarray([bitboards], dtype=np.uint64).ravel()
-    array = np.append(array, np.uint64(board.turn))
+# bitboard index of each piece: black and white kings, pawns, knights, bishops, rooks, queens
+PIECE_INDEX = {c: i for i, c in enumerate('kKpPnNbBrRqQ')}
+EMPTY_SQUARES = {str(n): n for n in range(1, 9)}
 
-    if test:  # run builtin unit test
-        board.castling_rights = 0
-        board.ep_square = None
-        expected = board.epd()
-        actual = decode(array).epd()
-        assert expected == actual, (expected, actual)
 
-    return array
+def encode(epd):
+    """The 12 bitboards and the side to move of an EPD; castling and en passant are dropped."""
+    placement, turn = epd.split(' ', 2)[:2]
+    bitboards = [0] * 12
+    square = 56  # a8
+    for c in placement:
+        if c == '/':
+            square -= 16
+        elif c in EMPTY_SQUARES:
+            square += EMPTY_SQUARES[c]
+        else:
+            bitboards[PIECE_INDEX[c]] |= 1 << square
+            square += 1
+    bitboards.append(int(turn == 'w'))
+    return bitboards
+
+
+def check_encoding(epd, encoded):
+    board = chess.Board(epd)
+    board.castling_rights = 0
+    board.ep_square = None
+    actual = decode(np.asarray(encoded, dtype=np.uint64)).epd()
+    assert board.epd() == actual, (board.epd(), actual)
 
 
 '''
@@ -87,8 +91,6 @@ def main(args):
     clip = args.clip
     dtype = np.uint64
 
-    board = chess.Board()
-
     with SQLConn(*args.input) as sql:
         has_new_schema = check_schema(sql)
 
@@ -116,36 +118,36 @@ def main(args):
 
         with h5py.File(args.output, 'x') as f:
             out = f.create_dataset('data', shape=(count, output_shape[1]), dtype=dtype)
+            buf = np.zeros((BATCH_ROWS, output_shape[1]), dtype=dtype)
+            start = 0  # first row of out that buf holds
+            i = -1
 
             query = add_range_to_query(args, f'SELECT {query_fields} from position')
-            for i, row in tenumerate(sql.exec(query, echo=True), start=0, total=count, desc='Encoding'):
-                board.set_fen(row[0])
-                score = np.clip(row[1], -clip, clip)
-                encoded_board = encode(board, args.test).astype(dtype)
+            rows = sql.exec(query, echo=True)
+            with tqdm(total=count, desc='Encoding') as progress:
+                for i, row in enumerate(rows):
+                    encoded = encode(row[0])
+                    if args.test:
+                        check_encoding(row[0], encoded)
 
-                # Build the whole row as a single uint64 array and write it in one
-                # assignment. Per-cell np.uint64(...) scalar writes can intermittently
-                # trip HDF5's "no appropriate function for conversion path" under
-                # numpy 2.x / h5py 3.x; a single contiguous row write avoids that path.
-                buf = np.zeros(output_shape[1], dtype=dtype)
-                buf[:13] = encoded_board
-                buf[13] = score.astype(dtype)
+                    # negative scores are stored as two's complement
+                    encoded.append(min(max(int(row[1]), -clip), clip) & UINT64_MASK)
 
-                # For new schema: also store outcome and best_move_from/best_move_to
-                if has_new_schema:
-                    # Convert outcome from -1,0,1 to 0,1,2 for uint64 compatibility
-                    outcome = row[2] if row[2] is not None else 0
-                    best_move_from = row[3] if row[3] is not None else 0
-                    best_move_to = row[4] if row[4] is not None else 0
+                    if has_new_schema:
+                        # outcome -1, 0, 1 is stored as 0, 1, 2
+                        encoded += [(row[2] or 0) + 1, row[3] or 0, row[4] or 0]
 
-                    buf[14] = np.uint64(outcome + 1)
-                    buf[15] = np.uint64(best_move_from)
-                    buf[16] = np.uint64(best_move_to)
+                    buf[i - start] = encoded
+                    if i - start == BATCH_ROWS - 1:
+                        out[start:i + 1] = buf
+                        f.flush()
+                        progress.update(BATCH_ROWS)
+                        start = i + 1
 
-                out[i] = buf
-
-                if i % 10000 == 0:
-                    f.flush()
+                end = i + 1
+                if end > start:
+                    out[start:end] = buf[:end - start]
+                    progress.update(end - start)
 
 
 def format(num):
