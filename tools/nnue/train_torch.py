@@ -55,7 +55,9 @@ SCALE = 100.0
 OUTCOME_SCALE_CI = 0.02  # fitted outcome scale: 95% CI as a fraction of S
 OUTCOME_SCALE_START = 400.0  # Newton start, cp
 FIT_READ_SLICES = 256  # slices per read while fitting
-SCHED_THRESHOLD = 1.0  # --schedule: min relative improvement, as a fraction of the learn rate
+# --schedule: min relative improvement, as a multiple of the learn rate
+SCHED_THRESHOLD_ADAM = 10.0
+SCHED_THRESHOLD_SGD = 1.0
 
 
 # ---------------------------------------------------------------------------
@@ -808,7 +810,11 @@ def main(args):
 
     sched = None
     if args.schedule:
-        threshold = SCHED_THRESHOLD * args.learn_rate if args.sched_threshold is None else args.sched_threshold
+        if args.sched_threshold is None:
+            sched_scale = SCHED_THRESHOLD_SGD if args.optimizer == "sgd" else SCHED_THRESHOLD_ADAM
+            threshold = sched_scale * args.learn_rate
+        else:
+            threshold = args.sched_threshold
         sched = torch.optim.lr_scheduler.ReduceLROnPlateau(
             opt, factor=0.5, patience=args.patience, threshold=threshold
         )
@@ -940,7 +946,7 @@ def main(args):
             avg_mae = mae_sum / max(count, 1)
             if sched:
                 if args.sched_threshold is None:
-                    sched.threshold = SCHED_THRESHOLD * opt.param_groups[0]["lr"]
+                    sched.threshold = sched_scale * opt.param_groups[0]["lr"]
                 sched.step(avg)
             lr = opt.param_groups[0]["lr"]
             print(f"epoch {epoch} loss {avg:.6f} acc {avg_acc:.4f} mae {avg_mae:.4f} lr {lr:.2e}")
