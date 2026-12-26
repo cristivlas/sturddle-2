@@ -160,7 +160,10 @@ if (( USE_NUMA )); then
     (( MAX_CPU > 0 )) || die "could not determine CPU list for node $NODE"
 
     # --membind can't spill to other nodes, overcommitting gets OOM-killed
-    FREE_MB=$(numactl --hardware | awk -v n="node $NODE free:" 'index($0,n)==1 {print $4}')
+    # free plus inactive page cache, which the kernel reclaims on demand
+    NODE_MEMINFO=/sys/devices/system/node/node$NODE/meminfo
+    [[ -r $NODE_MEMINFO ]] || die "cannot read $NODE_MEMINFO"
+    FREE_MB=$(awk '$3=="MemFree:" || $3=="Inactive(file):" {kb+=$4} END {print int(kb/1024)}' "$NODE_MEMINFO")
     WHERE="node $NODE"
 else
     MAX_CPU=$(nproc)                            # respects taskset/cgroup affinity
@@ -177,7 +180,7 @@ CONCURRENCY=${CONCURRENCY:-$(( MAX_CPU / THREADS ))}
 
 WANT_MB=$(( HASH * 2 * CONCURRENCY ))           # two engines per game
 if [[ -n ${FREE_MB:-} ]] && (( WANT_MB > FREE_MB * 85 / 100 )); then
-    die "want ${WANT_MB}MB of hash ($HASH x 2 x $CONCURRENCY) but $WHERE has only ${FREE_MB}MB free"
+    die "want ${WANT_MB}MB of hash ($HASH x 2 x $CONCURRENCY) but $WHERE allows $(( FREE_MB * 85 / 100 ))MB (85% of ${FREE_MB}MB available)"
 fi
 
 GUID=$(cat /proc/sys/kernel/random/uuid)
