@@ -390,6 +390,7 @@ namespace search
         template<typename C> float cont_history_score(const C&, const BaseMove&) const;
         template<typename C> void cont_history_update(const C&, const BaseMove&, std::span<const BaseMove> quiets);
         template<typename C> void cont_history_fail_low(const C&);
+        template<typename C> void cont_history_tt_cutoff(const C&);
 
     #if CORRECTION_HISTORY
         score_t eval_correction(const State& state) const
@@ -546,6 +547,10 @@ namespace search
             if (auto value = ctxt.tt_entry().lookup_score(ctxt))
             {
                 ctxt._score = *value;
+
+                if (CONTINUATION_HISTORY && ctxt.tt_entry().is_lower())
+                    cont_history_tt_cutoff(ctxt);
+
                 return value;
             }
 
@@ -714,6 +719,22 @@ namespace search
 
         const int bonus = std::min<int>(CONT_HISTORY_BONUS * ctxt.depth(), CONT_HISTORY_BONUS_MAX) * scale / 100;
         cont_history_adjust(parent, ctxt._move, bonus);
+    }
+
+
+    /* A TT cutoff skips the move loop, so credit the quiet best move from the entry here. */
+    template<typename C>
+    INLINE void TranspositionTable::cont_history_tt_cutoff(const C& ctxt)
+    {
+        const auto& move = ctxt.tt_entry()._best_move;
+
+        if (!move
+            || move.promotion()
+            || ctxt.state().is_capture(move)
+            || ctxt.depth() < HISTORY_MIN_DEPTH)
+            return;
+
+        cont_history_adjust(ctxt, move, std::min<int>(CONT_HISTORY_BONUS * ctxt.depth(), CONT_HISTORY_TT_BONUS_MAX));
     }
 
 
