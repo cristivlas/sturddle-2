@@ -128,7 +128,7 @@ namespace win
             OS_CALL(SetThreadSelectedCpuSets, thread, nullptr, 0);
     }
 
-    /** restrict the process to P cores; throw std::runtime_error on failure */
+    /* restrict the process to P cores; throw std::runtime_error on failure */
     inline void bind_to_p_cores()
     {
         const auto proc = GetCurrentProcess();
@@ -151,13 +151,13 @@ namespace win
         reset_thread();
     }
 
-    /** let Windows schedule the process on any core; throw std::runtime_error on failure */
+    /* let Windows schedule the process on any core; throw std::runtime_error on failure */
     inline void unbind()
     {
         OS_CALL(SetProcessDefaultCpuSets, GetCurrentProcess(), nullptr, 0);
     }
 
-    /** keep Windows from slowing the engine down as a background process; throw std::runtime_error on failure */
+    /* keep Windows from slowing the engine down as a background process; throw std::runtime_error on failure */
     inline void disable_power_throttling()
     {
         PROCESS_POWER_THROTTLING_STATE state = {};
@@ -199,7 +199,7 @@ namespace win
         return 0;
     }
 
-    /** return true if a console was allocated; throw std::runtime_error on failure */
+    /* return true if a console was allocated; throw std::runtime_error on failure */
     inline bool ensure_console()
     {
         if (GetConsoleWindow())
