@@ -734,7 +734,8 @@ namespace search
             || ctxt.depth() < HISTORY_MIN_DEPTH)
             return;
 
-        cont_history_adjust(ctxt, move, std::min<int>(CONT_HISTORY_BONUS * ctxt.depth(), CONT_HISTORY_TT_BONUS_MAX));
+        const int bonus = std::min<int>(CONT_HISTORY_BONUS * ctxt.depth(), CONT_HISTORY_BONUS_MAX) * CONT_HISTORY_TT_SCALE / 100;
+        cont_history_adjust(ctxt, move, bonus);
     }
 
 

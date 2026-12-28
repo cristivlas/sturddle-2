@@ -435,7 +435,7 @@ DECLARE_CONST(  CONT_HISTORY_MAX,                 16384,    1,   16384)
 DECLARE_VALUE(  CONT_HISTORY_MUL,                   215,    0,     400)
 DECLARE_CONST(  CONT_HISTORY_PLIES,                   2,    1,       6)
 DECLARE_CONST(  CONT_HISTORY_QUIETS,                 32,    1,      64)
-DECLARE_VALUE(  CONT_HISTORY_TT_BONUS_MAX,          400,    0,    4096)
+DECLARE_VALUE(  CONT_HISTORY_TT_SCALE,               48,    0,     200)
 
 DECLARE_VALUE(  COUNTER_MOVE_BONUS,                 200,  131,     278)
 DECLARE_VALUE(  COUNTER_MOVE_MIN_DEPTH,               2,    0,       5)
