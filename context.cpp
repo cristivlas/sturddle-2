@@ -1377,9 +1377,17 @@ namespace search
             --reduction;
         }
 
-        const auto hist_score = _parent->history_score(_move);
+        const auto cont_score = _parent->cont_history_score(_move);
+        const auto hist_score = _parent->history_score(_move, cont_score);
         if (hist_score != 0 && hist_score < HISTORY_LOW)
             ++reduction;
+
+        /*
+         * Quiet moves: reduce less for good continuation history.
+         * Counter moves already have their own adjustment.
+         */
+        if (!is_capture() && !_parent->is_counter_move(_move))
+            reduction -= std::clamp(int(cont_score / LMR_CONT_HISTORY_DIV), 0, 2);
 
         reduction = std::max(1, reduction);
         if (reduction > depth && can_prune())

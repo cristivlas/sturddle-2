@@ -356,6 +356,7 @@ DECLARE_CONST(  IMPROVEMENT_REDUCE_MIN_REDUCTION,     2,    1,       8)
 DECLARE_VALUE(  LATE_MOVE_REDUCTION_THRESHOLD,        4,    0,      10)
 DECLARE_VALUE(  LATE_MOVE_THREAT_PCT,                50,    0,     100)
 
+DECLARE_VALUE(  LMR_CONT_HISTORY_DIV,                50,   20,     500)
 DECLARE_VALUE(  LMR_STABLE_DEPTH_PCT,                55,    0,     100)
 DECLARE_VALUE(  LMR_STABLE_MIN_ITER,                 16,    1,      64)
 DECLARE_VALUE(  LMR_TT_PV,                            2,    0,       4)

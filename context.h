@@ -440,7 +440,9 @@ namespace search
         INLINE bool has_pruned_moves() const { return _pruned_count || _move_maker.have_skipped_moves(); }
 
         int         history_count(const Move&) const;
+        float       cont_history_score(const Move&) const;
         float       history_score(const Move&) const;
+        float       history_score(const Move&, float cont_score) const;
         INLINE auto cont_history_rows() const { return _move_maker.cont_history_rows(*this); }
 
         template<POV pov> score_t improvement() const;
@@ -969,7 +971,22 @@ namespace search
     }
 
 
+    INLINE float Context::cont_history_score(const Move& move) const
+    {
+        if constexpr(CONTINUATION_HISTORY)
+            return _tt->cont_history_score(*this, move);
+        else
+            return 0;
+    }
+
+
     INLINE float Context::history_score(const Move& move) const
+    {
+        return history_score(move, cont_history_score(move));
+    }
+
+
+    INLINE float Context::history_score(const Move& move, float cont_score) const
     {
         ASSERT(_tt);
         ASSERT(move);
@@ -977,9 +994,7 @@ namespace search
 
         auto score = _tt->history_score(_ply, state(), turn(), move);
         score += COUNTER_MOVE_BONUS * is_counter_move(move);
-        if constexpr(CONTINUATION_HISTORY)
-            score += _tt->cont_history_score(*this, move);
-        return score;
+        return score + cont_score;
     }
 
 
