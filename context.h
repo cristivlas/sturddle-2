@@ -487,6 +487,7 @@ namespace search
         bool        is_fifty_move_rule_draw() const { return _fifty >= 100; }
         bool        is_last_move();
         INLINE bool is_first_pv_move() const { return _parent->is_pv_node() && _parent->next_move_index() == 1; }
+        bool        is_irreversible() const;
         INLINE bool is_leftmost() const { return is_root() || _leftmost; }
         bool        is_leaf(); /* treat as terminal node ? */
         bool        is_mate_bound() const;
@@ -1152,6 +1153,14 @@ namespace search
     }
 
 
+    /* capture or pawn move: nothing repeats across it */
+    INLINE bool Context::is_irreversible() const
+    {
+        ASSERT(_parent);
+        return _move && (is_capture() || (_parent->state().pawns & chess::BB_SQUARES[_move.from_square()]));
+    }
+
+
     INLINE bool Context::is_recapture() const
     {
         ASSERT(_parent);
@@ -1170,16 +1179,21 @@ namespace search
     {
         const auto hash = state.hash();
 
-        for (auto ctxt = this; ctxt->_parent; ctxt = ctxt->_parent)
+        for (auto ctxt = this; ctxt->_parent; )
         {
-            const auto& prev = ctxt->_parent->state();
-
-            /* nothing repeats across a capture or pawn move */
-            if (ctxt->_move && (ctxt->is_capture() || (prev.pawns & chess::BB_SQUARES[ctxt->_move.from_square()])))
+            const auto p1 = ctxt->_parent;
+            if (ctxt->is_irreversible())
                 break;
 
+            const auto p2 = p1->_parent;
+            if (!p2 || p1->is_irreversible())
+                break;
+
+            const auto& prev = p2->state();
             if (hash == prev.hash() && state == prev)
                 return true;
+
+            ctxt = p2;
         }
         return false;
     }
