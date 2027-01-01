@@ -94,11 +94,39 @@ namespace search
     {
         History() = default;
 
-        void emplace(const State& s) { _positions.emplace(s); }
-        void clear() { _positions.clear(); }
-        size_t count(const State& s) const { return _positions.count(s); }
+        void emplace(const State& s)
+        {
+            const auto [word, bit] = bloom_slot(s);
+            _bloom[word] |= bit;
+            _positions.emplace(s);
+        }
+
+        void clear()
+        {
+            _bloom.fill(0);
+            _positions.clear();
+        }
+
+        INLINE size_t count(const State& s) const
+        {
+            const auto [word, bit] = bloom_slot(s);
+            if ((_bloom[word] & bit) == 0)
+                return 0;
+            return _positions.count(s);
+        }
+
         size_t size() const { return _positions.size(); }
 
+        static INLINE std::pair<size_t, uint64_t> bloom_slot(const State& s)
+        {
+            const auto h = s.hash();
+            return { (h >> 6) & BLOOM_MASK, uint64_t(1) << (h & 63) };
+        }
+
+        /* skips the lookup for most positions */
+        static constexpr size_t BLOOM_WORDS = 16;
+        static constexpr size_t BLOOM_MASK = BLOOM_WORDS - 1;
+        std::array<uint64_t, BLOOM_WORDS> _bloom = {};
         std::unordered_multiset<State, Hasher<State>> _positions;
         int _fifty = 0;
     };
