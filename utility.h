@@ -226,16 +226,21 @@ namespace
     template<typename Iterator, typename Compare>
     INLINE void insertion_sort(Iterator first, Iterator last, Compare comp)
     {
-        using std::swap;
+        if (first == last)
+            return;
 
-        for (auto i = first; i != last; ++i)
+        for (auto i = first + 1; i != last; ++i)
         {
-            for (auto j = i; j != first; --j)
+            if (comp(*i, *(i - 1)))
             {
-                if (comp(*j, *(j-1)))
-                    swap(*j, *(j-1));
-                else
-                    break;
+                auto key = std::move(*i);
+                auto j = i;
+                do
+                {
+                    *j = std::move(*(j - 1));
+                    --j;
+                } while (j != first && comp(key, *(j - 1)));
+                *j = std::move(key);
             }
         }
     }

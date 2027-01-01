@@ -46,12 +46,13 @@ template <size_t N> INLINE int append_nonzero_lanes(int32_t (&out)[N], int count
 #endif /* INSTRSET >= 10 */
 
 #if INSTRSET >= 8
-inline constexpr SetBitsTable<8, uint16_t> SET_BITS_8;
+inline constexpr SetBitsTable<8, uint8_t> SET_BITS_8;
 
 template <size_t N> INLINE int append_nonzero_lanes(uint16_t (&out)[N], int count, int base, Vec8i const v)
 {
     const auto mask = to_bits(v != 0);
-    (Vec8us().load(SET_BITS_8.index[mask]) + uint16_t(base)).store(&out[count]);
+    const Vec8us idx = _mm_cvtepu8_epi16(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(SET_BITS_8.index[mask])));
+    (idx + uint16_t(base)).store(&out[count]);
     return count + std::popcount(unsigned(mask));
 }
 #endif /* INSTRSET >= 8 */
