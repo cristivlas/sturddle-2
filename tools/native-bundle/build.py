@@ -6,7 +6,7 @@ weights.bin, compressed and appended to the launcher.
 Needs the zstandard package.
 
 Part of Sturddle Chess 2
-Copyright (c) 2023 - 2026 Cristian Vlasceanu.
+Copyright (c) 2023 - 2027 Cristian Vlasceanu.
 '''
 import argparse
 import importlib.util

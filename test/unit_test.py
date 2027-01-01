@@ -1,6 +1,6 @@
 #! /usr/bin/env python3
 """
-Sturddle Chess Engine (c) 2022 - 2026 Cristian Vlasceanu.
+Sturddle Chess Engine (c) 2022 - 2027 Cristian Vlasceanu.
 -------------------------------------------------------------------------
 
 This program is free software: you can redistribute it and/or modify

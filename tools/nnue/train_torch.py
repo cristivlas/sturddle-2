@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 PyTorch trainer for the Sturddle Chess engine's NNUE.
-Copyright (c) 2023 - 2026 Cristian Vlasceanu.
+Copyright (c) 2023 - 2027 Cristian Vlasceanu.
 """
 
 import argparse
