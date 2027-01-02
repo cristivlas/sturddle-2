@@ -781,6 +781,7 @@ namespace chess
         };
 
         /* Get the bitboard of squares attacked from a given square */
+        template <bool IncludePawns = true>
         Bitboard attacks_mask(Square, Bitboard occupied) const;
 
         /* Get the bitboard of pieces of a given color that attack the given square */
@@ -891,14 +892,18 @@ namespace chess
     };
 
 
+    template <bool IncludePawns>
     INLINE Bitboard Position::attacks_mask(Square square, Bitboard occupied) const
     {
         const auto bb_square = BB_SQUARES[square];
 
-        if (bb_square & pawns)
+        if constexpr (IncludePawns)
         {
-            const bool color = (bb_square & white) == bb_square;
-            return BB_PAWN_ATTACKS[color][square];
+            if (bb_square & pawns)
+            {
+                const bool color = (bb_square & white) == bb_square;
+                return BB_PAWN_ATTACKS[color][square];
+            }
         }
         if (bb_square & knights)
         {

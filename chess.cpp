@@ -402,7 +402,7 @@ namespace chess
             ASSERT((non_pawns & ~(knights | kings)) == BB_EMPTY);
         #endif
             for_each_square_r(non_pawns, [&](Square from_square) {
-                const auto moves = attacks_mask(from_square, occupied) & to_mask;
+                const auto moves = attacks_mask<false>(from_square, occupied) & to_mask;
                 for_each_square_r(moves, [&](Square to_square) {
                     add_move(moves_list, from_square, to_square);
                 });
@@ -415,10 +415,12 @@ namespace chess
         /* Pawn moves */
         if (const auto our_pawns = our_pieces & pawns & from_mask)
         {
-            /* captures */
-            const auto capturers = our_pawns;
+            /* captures: pre-filter to pawns that actually attack an enemy target */
+            const auto opp_targets = occupied_co(!turn) & to_mask;
+            const auto back = turn == WHITE ? shift_down(opp_targets) : shift_up(opp_targets);
+            const auto capturers = our_pawns & (shift_left(back) | shift_right(back));
             for_each_square_r(capturers, [&](Square from_square) {
-                const auto targets = BB_PAWN_ATTACKS[turn][from_square] & occupied_co(!turn) & to_mask;
+                const auto targets = BB_PAWN_ATTACKS[turn][from_square] & opp_targets;
                 for_each_square_r(targets, [&moves_list, from_square](Square to_square) {
                     add_pawn_moves(moves_list, from_square, to_square);
                 });
