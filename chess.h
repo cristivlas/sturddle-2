@@ -1309,21 +1309,32 @@ namespace chess
             const auto rook_from_square = rook_castle_squares[king_to_file == 2][0][color];
             const auto rook_to_square = rook_castle_squares[king_to_file == 2][1][color];
 
-            const auto piece_type = remove_piece_at(rook_from_square);
-            ASSERT(piece_type == ROOK);
-
+            const auto rfrom_mask = BB_SQUARES[rook_from_square];
+            const auto rto_mask = BB_SQUARES[rook_to_square];
+            ASSERT(rooks & _occupied_co[color] & rfrom_mask);
             ASSERT(piece_type_at(rook_to_square) == NONE);
-            set_piece_at(rook_to_square, piece_type, color);
+
+            rooks &= ~rfrom_mask;
+            _occupied_co[color] &= ~rfrom_mask;
+            rooks |= rto_mask;
+            _occupied_co[color] |= rto_mask;
         }
 
         const auto piece_type = remove_piece_at(move.from_square());
+        const auto to_mask = BB_SQUARES[to_square];
+
+        if (this->capture_type != PieceType::NONE)
+        {
+            pieces(this->capture_type) &= ~to_mask;
+            _occupied_co[!color] &= ~to_mask;
+        }
 
         /* update castling rights */
         if (piece_type == PieceType::KING)
         {
             castling_rights &= ~BB_BACKRANKS[color];
         }
-        castling_rights &= ~BB_SQUARES[move.from_square()] & ~BB_SQUARES[to_square];
+        castling_rights &= ~BB_SQUARES[move.from_square()] & ~to_mask;
 
         /* save current en-passant square */
         const auto ep_square = en_passant_square;
@@ -1358,7 +1369,9 @@ namespace chess
             }
         }
 
-        set_piece_at(to_square, piece_type, color, move.promotion());
+        const auto placed = move.promotion() != PieceType::NONE ? move.promotion() : piece_type;
+        pieces(placed) |= to_mask;
+        _occupied_co[color] |= to_mask;
         flip(turn);
 
         if (is_capture() && _piece_count > 0)
